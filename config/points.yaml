@@ -1,0 +1,69 @@
+
+points:
+  temperature:
+    unit: "°C"
+    writable: false
+    initial_value: 25.0
+    modbus:
+      type: holding_register
+      address: 0
+      scale: 100
+    can:
+      id: 0x100
+      scale: 100
+      encoding: uint16_be
+    bacnet:
+      object_type: analog-input
+      instance: 1
+      property: present-value
+
+  pressure:
+    unit: "kPa"
+    writable: false
+    initial_value: 101.3
+    modbus:
+      type: holding_register
+      address: 1
+      scale: 100
+    can:
+      id: 0x101
+      scale: 100
+      encoding: uint16_be
+    bacnet:
+      object_type: analog-input
+      instance: 2
+      property: present-value
+
+  motor_speed:
+    unit: "RPM"
+    writable: false
+    initial_value: 0.0
+    modbus:
+      type: holding_register
+      address: 2
+      scale: 1
+    can:
+      id: 0x102
+      scale: 1
+      encoding: uint16_be
+    bacnet:
+      object_type: analog-input
+      instance: 3
+      property: present-value
+
+  setpoint:
+    unit: "°C"
+    writable: true
+    initial_value: 25.0
+    modbus:
+      type: holding_register
+      address: 3
+      scale: 100
+    can:
+      id: 0x200
+      scale: 100
+      encoding: uint16_be
+    bacnet:
+      object_type: analog-value
+      instance: 1
+      property: present-value
