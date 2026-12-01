@@ -16,8 +16,8 @@ class BACnetAdapter:
         self,
         table,
         config,
-        remote_address="172.22.16.55:47808",
-        local_address="172.22.16.55/22:47809",
+        remote_address="127.0.0.1:47808",
+        local_address="127.0.0.1/8:47809",
         device_instance=1002,
         request_timeout=5.0,
     ):
