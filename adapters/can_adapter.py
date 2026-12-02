@@ -1,6 +1,7 @@
 
 import logging
 import math
+import threading
 import time
 
 import can
@@ -9,175 +10,192 @@ import can
 logger = logging.getLogger("can_adapter")
 
 
+class CANAdapterError(Exception):
+    """Base exception for CAN adapter errors."""
+
+
 class CANAdapter:
-    def __init__(self, table, config, channel="vcan0", stale_after=3.0):
-        self.table = table
-        self.channel = channel
-        self.stale_after = stale_after
+    SUPPORTED_DATATYPES = {
+        "uint8": (1, False),
+        "uint16": (2, False),
+        "int16": (2, True),
+    }
 
-        self.bus = None
-        self.connected = False
-        self.connected_at = None
-        self.last_seen = {}
+    def __init__(self, config):
+        self.config = config
 
-        self.mappings = {}
+        self.connections = {}
+        self.devices = {}
+        self.buses = {}
+        self.connected = {}
+        self.locks = {}
 
-        for name, settings in config["points"].items():
-            can_config = settings["can"]
+        for name, settings in config["connections"].items():
+            if settings.get("protocol") != "can":
+                continue
 
-            arbitration_id = can_config["id"]
+            self.connections[name] = settings
+            self.buses[name] = None
+            self.connected[name] = False
+            self.locks[name] = threading.RLock()
 
-            self.mappings[arbitration_id] = {
-                "name": name,
-                "scale": can_config["scale"],
-                "encoding": can_config["encoding"],
-            }
+        for name, settings in config["devices"].items():
+            connection_name = settings.get("connection")
 
-    def connect(self):
-        if self.connected:
-            return
+            if connection_name in self.connections:
+                self.devices[name] = {
+                    "connection": connection_name,
+                }
 
-        self.bus = can.Bus(
-            interface="socketcan",
-            channel=self.channel,
+    def connect(self, connection_name=None):
+        """Connect one CAN interface or all configured interfaces."""
+
+        names = (
+            [connection_name]
+            if connection_name is not None
+            else list(self.connections)
         )
 
-        self.connected = True
-        self.connected_at = time.monotonic()
-        self.last_seen.clear()
+        results = []
 
-        logger.info("CAN adapter connected to %s", self.channel)
+        for name in names:
+            results.append(self._connect_one(name))
 
-    def poll_once(self, timeout=1.0):
-        if not self.connected or self.bus is None:
-            raise ConnectionError("CAN adapter is not connected")
+        return all(results)
 
-        try:
-            message = self.bus.recv(timeout=timeout)
-
-        except (can.CanError, OSError) as error:
-            logger.error("CAN receive error: %s", error)
-            self._handle_disconnect()
-            return False
-
-        if message is None:
-            self._check_stale_points()
-            return False
-
-        if message.is_extended_id:
-            logger.warning("Ignoring extended CAN frame")
-            self._check_stale_points()
-            return False
-
-        if message.is_remote_frame or message.is_error_frame:
-            logger.warning("Ignoring non-data CAN frame")
-            self._check_stale_points()
-            return False
-
-        mapping = self.mappings.get(message.arbitration_id)
-
-        if mapping is None:
-            logger.debug(
-                "Ignoring unknown CAN ID: 0x%03X",
-                message.arbitration_id,
+    def _connect_one(self, connection_name):
+        if connection_name not in self.connections:
+            raise KeyError(
+                f"Unknown CAN connection: {connection_name}"
             )
-            self._check_stale_points()
-            return False
 
-        point_name = mapping["name"]
-        scale = mapping["scale"]
-        encoding = mapping["encoding"]
+        with self.locks[connection_name]:
+            if self.connected[connection_name]:
+                return True
 
-        try:
-            if encoding != "uint16_be":
-                raise ValueError(
-                    f"Unsupported CAN encoding: {encoding}"
+            settings = self.connections[connection_name]
+
+            try:
+                bus = can.Bus(
+                    interface="socketcan",
+                    channel=settings["interface"],
                 )
 
-            if len(message.data) < 2:
-                raise ValueError("CAN payload is shorter than 2 bytes")
+                self.buses[connection_name] = bus
+                self.connected[connection_name] = True
 
-            if (
-                isinstance(scale, bool)
-                or not isinstance(scale, (int, float))
-                or not math.isfinite(scale)
-                or scale <= 0
-            ):
-                raise ValueError(f"Invalid scale: {scale}")
+                logger.info(
+                    "CAN connection established: %s (%s)",
+                    connection_name,
+                    settings["interface"],
+                )
 
-            raw_value = int.from_bytes(
-                message.data[0:2],
-                byteorder="big",
-                signed=False,
+                return True
+
+            except (can.CanError, OSError) as error:
+                logger.error(
+                    "Failed to connect CAN interface %s: %s",
+                    connection_name,
+                    error,
+                )
+                self.connected[connection_name] = False
+                self.buses[connection_name] = None
+                return False
+
+    def is_connected(self, connection_name):
+        if connection_name not in self.connections:
+            raise KeyError(
+                f"Unknown CAN connection: {connection_name}"
             )
 
-            engineering_value = raw_value / scale
+        return self.connected[connection_name]
 
-            self.table.update(
-                point_name,
-                engineering_value,
-                source="can",
+    def _resolve_endpoint(self, endpoint):
+        if not isinstance(endpoint, dict):
+            raise TypeError("CAN endpoint must be a dictionary")
+
+        device_name = endpoint.get("device")
+
+        if device_name not in self.devices:
+            raise KeyError(
+                f"Unknown CAN device: {device_name}"
             )
 
-            self.last_seen[point_name] = time.monotonic()
+        connection_name = self.devices[device_name]["connection"]
 
-            logger.debug(
-                "Updated %s = %s from CAN ID 0x%03X",
-                point_name,
-                engineering_value,
-                message.arbitration_id,
+        if not self.connected[connection_name]:
+            raise ConnectionError(
+                f"CAN connection is not connected: {connection_name}"
             )
 
-            self._check_stale_points()
-            return True
-
-        except (ValueError, TypeError, OverflowError) as error:
-            logger.warning(
-                "Invalid CAN data for %s: %s",
-                point_name,
-                error,
-            )
-            self.table.mark_stale(point_name)
-            self._check_stale_points()
-            return False
-    def write_point(self, name, value):
-        """Transmit a writable point as a CAN data frame."""
-
-        if not self.connected or self.bus is None:
-            raise ConnectionError("CAN adapter is not connected")
-
-        point = self.table.get(name)
-
-        if point is None:
-            raise KeyError(f"Unknown point: {name}")
-
-        if not point.writable:
-            raise PermissionError(f"Point '{name}' is read-only")
+        can_id = endpoint.get("can_id")
+        frame_format = endpoint.get("frame_format", "standard")
 
         if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(value)
+            isinstance(can_id, bool)
+            or not isinstance(can_id, int)
         ):
-            raise ValueError("Value must be a finite number")
+            raise ValueError("CAN ID must be an integer")
 
-        # Find the CAN mapping for this point.
-        arbitration_id = None
-        mapping = None
+        if frame_format == "standard":
+            if not 0 <= can_id <= 0x7FF:
+                raise ValueError("Standard CAN ID must be 0–2047")
+            is_extended = False
 
-        for can_id, candidate in self.mappings.items():
-            if candidate["name"] == name:
-                arbitration_id = can_id
-                mapping = candidate
-                break
+        elif frame_format == "extended":
+            if not 0 <= can_id <= 0x1FFFFFFF:
+                raise ValueError("Extended CAN ID is out of range")
+            is_extended = True
 
-        if mapping is None:
-            raise KeyError(f"No CAN mapping for point: {name}")
+        else:
+            raise ValueError(
+                f"Unsupported CAN frame format: {frame_format}"
+            )
 
-        if mapping["encoding"] != "uint16_be":
-            raise ValueError("Unsupported CAN encoding")
+        payload_length = endpoint.get("payload_length", 8)
 
-        scale = mapping["scale"]
+        if (
+            isinstance(payload_length, bool)
+            or not isinstance(payload_length, int)
+            or not 1 <= payload_length <= 8
+        ):
+            raise ValueError(
+                "Classic CAN payload length must be between 1 and 8"
+            )
+
+        signal = endpoint.get("signal")
+
+        if not isinstance(signal, dict):
+            raise ValueError("CAN endpoint requires a signal mapping")
+
+        datatype = signal.get("datatype")
+
+        if datatype not in self.SUPPORTED_DATATYPES:
+            raise NotImplementedError(
+                f"Unsupported CAN datatype: {datatype}"
+            )
+
+        byte_length, signed = self.SUPPORTED_DATATYPES[datatype]
+
+        byte_offset = signal.get("byte_offset", 0)
+
+        if (
+            isinstance(byte_offset, bool)
+            or not isinstance(byte_offset, int)
+            or byte_offset < 0
+            or byte_offset + byte_length > payload_length
+        ):
+            raise ValueError("Invalid CAN signal byte offset")
+
+        byte_order = signal.get("byte_order", "big_endian")
+
+        if byte_order not in ("big_endian", "little_endian"):
+            raise ValueError(
+                f"Unsupported CAN byte order: {byte_order}"
+            )
+
+        scale = signal.get("scale", 1)
+        offset = signal.get("offset", 0)
 
         if (
             isinstance(scale, bool)
@@ -185,12 +203,114 @@ class CANAdapter:
             or not math.isfinite(scale)
             or scale <= 0
         ):
-            raise ValueError(f"Invalid CAN scale: {scale}")
+            raise ValueError("CAN scale must be finite and positive")
 
-        scaled_value = value * scale
+        if (
+            isinstance(offset, bool)
+            or not isinstance(offset, (int, float))
+            or not math.isfinite(offset)
+        ):
+            raise ValueError("CAN offset must be finite")
+
+        return {
+            "device": device_name,
+            "connection": connection_name,
+            "can_id": can_id,
+            "is_extended": is_extended,
+            "payload_length": payload_length,
+            "datatype": datatype,
+            "byte_length": byte_length,
+            "signed": signed,
+            "byte_offset": byte_offset,
+            "byte_order": byte_order,
+            "scale": scale,
+            "offset": offset,
+        }
+
+    def read(self, endpoint, timeout=1.0):
+        """Receive and decode the next matching CAN frame."""
+
+        resolved = self._resolve_endpoint(endpoint)
+        connection_name = resolved["connection"]
+
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout < 0
+        ):
+            raise ValueError("Timeout must be a finite non-negative number")
+
+        with self.locks[connection_name]:
+            bus = self.buses[connection_name]
+
+            try:
+                message = bus.recv(timeout=timeout)
+
+            except (can.CanError, OSError) as error:
+                self._handle_connection_error(
+                    connection_name,
+                    error,
+                )
+                raise ConnectionError(
+                    f"CAN receive failed: {connection_name}"
+                ) from error
+
+        if message is None:
+            return None
+
+        if message.arbitration_id != resolved["can_id"]:
+            return None
+
+        if message.is_extended_id != resolved["is_extended"]:
+            return None
+
+        if message.is_remote_frame or message.is_error_frame:
+            return None
+
+        if len(message.data) < resolved["payload_length"]:
+            raise CANAdapterError(
+                "Received CAN frame is shorter than configured payload"
+            )
+
+        start = resolved["byte_offset"]
+        end = start + resolved["byte_length"]
+
+        byte_order = (
+            "big"
+            if resolved["byte_order"] == "big_endian"
+            else "little"
+        )
+
+        raw_value = int.from_bytes(
+            message.data[start:end],
+            byteorder=byte_order,
+            signed=resolved["signed"],
+        )
+
+        return (
+            raw_value / resolved["scale"]
+            + resolved["offset"]
+        )
+
+    def write(self, endpoint, value):
+        """Encode and transmit a CAN signal."""
+
+        resolved = self._resolve_endpoint(endpoint)
+
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            raise ValueError("CAN value must be a finite number")
+
+        scaled_value = (
+            value - resolved["offset"]
+        ) * resolved["scale"]
+
         raw_value = round(scaled_value)
 
-        # Reject values that cannot be represented exactly.
         if not math.isclose(
             scaled_value,
             raw_value,
@@ -198,71 +318,111 @@ class CANAdapter:
             abs_tol=1e-9,
         ):
             raise ValueError(
-                "Value cannot be represented with the configured scale"
+                "Value cannot be represented with configured scale"
             )
 
-        if not 0 <= raw_value <= 65535:
-            raise ValueError("Value exceeds the uint16 range")
+        minimum = -(2 ** (
+            resolved["byte_length"] * 8 - 1
+        )) if resolved["signed"] else 0
 
-        # First two bytes contain the scaled value.
-        # Remaining six bytes are reserved and set to zero.
-        payload = raw_value.to_bytes(2, byteorder="big") + bytes(6)
+        maximum = (
+            2 ** (
+                resolved["byte_length"] * 8 - (
+                    1 if resolved["signed"] else 0
+                )
+            )
+        ) - 1
+
+        if not minimum <= raw_value <= maximum:
+            raise ValueError(
+                f"Value exceeds {resolved['datatype']} range"
+            )
+
+        payload = bytearray(resolved["payload_length"])
+
+        byte_order = (
+            "big"
+            if resolved["byte_order"] == "big_endian"
+            else "little"
+        )
+
+        start = resolved["byte_offset"]
+        end = start + resolved["byte_length"]
+
+        payload[start:end] = raw_value.to_bytes(
+            resolved["byte_length"],
+            byteorder=byte_order,
+            signed=resolved["signed"],
+        )
 
         message = can.Message(
-            arbitration_id=arbitration_id,
-            data=payload,
-            is_extended_id=False,
+            arbitration_id=resolved["can_id"],
+            data=bytes(payload),
+            is_extended_id=resolved["is_extended"],
         )
 
-        try:
-            self.bus.send(message, timeout=1.0)
+        connection_name = resolved["connection"]
 
-        except (can.CanError, OSError) as error:
-            logger.error("CAN transmission failed: %s", error)
-            self._handle_disconnect()
-            raise ConnectionError("CAN transmission failed") from error
+        with self.locks[connection_name]:
+            bus = self.buses[connection_name]
 
-        logger.info(
-            "Transmitted CAN command: %s = %s, ID=0x%03X, raw=%d",
-            name,
+            try:
+                bus.send(message, timeout=1.0)
+
+            except (can.CanError, OSError) as error:
+                self._handle_connection_error(
+                    connection_name,
+                    error,
+                )
+                raise ConnectionError(
+                    f"CAN transmission failed: {connection_name}"
+                ) from error
+
+        logger.debug(
+            "CAN transmitted: device=%s id=0x%X value=%s",
+            resolved["device"],
+            resolved["can_id"],
             value,
-            arbitration_id,
-            raw_value,
         )
 
-        # Do not update the point table here.
-        # Transmission is not confirmation that the device applied it.
         return True
 
-    def _check_stale_points(self):
-        now = time.monotonic()
+    def _handle_connection_error(self, connection_name, error):
+        logger.error(
+            "CAN connection error on %s: %s",
+            connection_name,
+            error,
+        )
 
-        for mapping in self.mappings.values():
-            name = mapping["name"]
+        self.close(connection_name)
 
-            reference_time = self.last_seen.get(
-                name,
-                self.connected_at,
-            )
+    def close(self, connection_name=None):
+        """Close one CAN connection or all connections."""
 
-            if (
-                reference_time is not None
-                and now - reference_time > self.stale_after
-            ):
-                self.table.mark_stale(name)
+        names = (
+            [connection_name]
+            if connection_name is not None
+            else list(self.connections)
+        )
 
-    def _handle_disconnect(self):
-        for mapping in self.mappings.values():
-            self.table.mark_stale(mapping["name"])
+        for name in names:
+            if name not in self.connections:
+                raise KeyError(f"Unknown CAN connection: {name}")
 
-        self.close()
+            with self.locks[name]:
+                bus = self.buses[name]
 
-    def close(self):
-        if self.bus is not None:
-            self.bus.shutdown()
-            self.bus = None
+                if bus is not None:
+                    try:
+                        bus.shutdown()
+                    except (can.CanError, OSError) as error:
+                        logger.warning(
+                            "Error closing CAN connection %s: %s",
+                            name,
+                            error,
+                        )
 
-        self.connected = False
-        self.connected_at = None
+                self.buses[name] = None
+                self.connected[name] = False
 
-        logger.info("CAN adapter disconnected")
+        logger.info("CAN adapter stopped")
