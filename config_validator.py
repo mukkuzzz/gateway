@@ -455,9 +455,21 @@ def validate_route(name, settings, devices, connections):
         connections
     )
 
+    # Ensure routes connect different protocols
+    source_device = devices[source["device"]]
+    destination_device = devices[destination["device"]]
+
+    source_protocol = connections[
+        source_device["connection"]
+        ]["protocol"]
+
+    destination_protocol = connections[
+        destination_device["connection"]
+        ]["protocol"]
+
     require(
-        source["device"] != destination["device"],
-        f"{prefix}: source and destination cannot be the same device"
+        source_protocol != destination_protocol,
+        f"{prefix}: source and destination must use different protocols"
     )
 
     if direction == "one_way":
