@@ -1,0 +1,126 @@
+
+# ============================================================
+# MULTI-PROTOCOL INDUSTRIAL GATEWAY
+# Configuration Version: 0.2
+# ============================================================
+
+# ------------------------------------------------------------
+# 1. CONNECTIONS
+# ------------------------------------------------------------
+
+connections:
+
+  modbus_bus:
+    protocol: modbus_rtu
+    port: /dev/ttyUSB0
+    baudrate: 9600
+    parity: N
+    stopbits: 1
+    bytesize: 8
+    timeout_ms: 1000
+    retries: 3
+
+  can_bus:
+    protocol: can
+    interface: can0
+    bitrate: 500000
+
+  bacnet_network:
+    protocol: bacnet_ip
+    local_address: "192.168.1.100/24:47808"
+    local_device_instance: 9000
+
+
+# ------------------------------------------------------------
+# 2. DEVICES
+# ------------------------------------------------------------
+
+devices:
+
+  plc:
+    connection: modbus_bus
+    slave_id: 1
+
+  motor_controller:
+    connection: can_bus
+
+  building_controller:
+    connection: bacnet_network
+    device_instance: 1001
+    remote_address: "192.168.1.20:47808"
+
+
+# ------------------------------------------------------------
+# 3. ROUTES
+# ------------------------------------------------------------
+
+routes:
+
+  motor_speed:
+    direction: bidirectional
+    conflict_policy: last_received_wins
+
+    source:
+      device: plc
+      register_type: holding_register
+      address: 100
+      datatype: uint16
+      scale: 1
+      offset: 0
+
+    destination:
+      device: motor_controller
+      can_id: 0x200
+      frame_format: standard
+      payload_length: 8
+
+      signal:
+        datatype: uint16
+        byte_offset: 0
+        length: 2
+        byte_order: big_endian
+        scale: 1
+        offset: 0
+
+
+  room_temperature:
+    direction: bidirectional
+    conflict_policy: last_received_wins
+
+    source:
+      device: building_controller
+      object_type: analog-value
+      object_instance: 1
+      property: present-value
+      datatype: real
+      scale: 1
+      offset: 0
+
+    destination:
+      device: plc
+      register_type: holding_register
+      address: 101
+      datatype: uint16
+      scale: 100
+      offset: 0
+
+
+# ------------------------------------------------------------
+# 4. LOGGING
+# ------------------------------------------------------------
+
+logging:
+  level: INFO
+  file: logs/gateway.log
+  max_bytes: 5242880
+  backup_count: 3
+
+
+# ------------------------------------------------------------
+# 5. MONITORING
+# ------------------------------------------------------------
+
+monitoring:
+  health_check_interval_ms: 1000
+  stale_after_ms: 3000
+  reconnect_interval_ms: 5000
