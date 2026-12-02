@@ -1,293 +1,463 @@
-import math
-import time
 
-from pymodbus.client import ModbusTcpClient
+import math
+import threading
+
+from pymodbus.client import ModbusSerialClient
 from pymodbus.exceptions import ModbusException, ConnectionException
 
 
+class ModbusAdapterError(Exception):
+    """Raised when the Modbus adapter encounters an error."""
+
+
 class ModbusAdapter:
-    def __init__(self, table, config):
-        self.table = table
+    """
+    Route-based Modbus RTU adapter.
+
+    Supports:
+    - Multiple Modbus RTU connections.
+    - Multiple slave devices per connection.
+    - Holding and input register reads.
+    - Holding register writes.
+    - uint8, uint16 and int16 values.
+    - Engineering value scaling and offsets.
+    - Write verification.
+    """
+
+    SUPPORTED_DATATYPES = {
+        "uint8",
+        "uint16",
+        "int16",
+    }
+
+    def __init__(self, config):
         self.config = config
-        self.connected = False
 
-        self.client = ModbusTcpClient(
-            "127.0.0.1",
-            port=5020
-        )
+        self.clients = {}
+        self.connected = {}
+        self.locks = {}
 
-        self.mappings = []
+        self.devices = {}
 
-        for name, settings in config["points"].items():
-            mapping = settings.get("modbus")
+        # Register every Modbus connection.
+        for name, settings in config["connections"].items():
+            if settings["protocol"] != "modbus_rtu":
+                continue
 
-            if mapping and mapping["type"] == "holding_register":
-                self.mappings.append((name, mapping))
+            client = ModbusSerialClient(
+                port=settings["port"],
+                baudrate=settings["baudrate"],
+                parity=settings["parity"],
+                stopbits=settings["stopbits"],
+                bytesize=settings["bytesize"],
+                timeout=settings["timeout_ms"] / 1000,
+                retries=settings["retries"],
+            )
 
-        if not self.mappings:
-            raise ValueError("No Modbus holding register mappings found")
+            self.clients[name] = client
+            self.connected[name] = False
+            self.locks[name] = threading.RLock()
 
-        self.start_address = min(
-            mapping["address"] for _, mapping in self.mappings
-        )
+        # Associate Modbus devices with their connections.
+        for name, settings in config["devices"].items():
+            connection = settings["connection"]
 
-        end_address = max(
-            mapping["address"] for _, mapping in self.mappings
-        )
+            if connection in self.clients:
+                self.devices[name] = {
+                    "connection": connection,
+                    "slave_id": settings["slave_id"],
+                }
 
-        self.count = end_address - self.start_address + 1
+        if not self.clients:
+            raise ValueError("No Modbus RTU connections configured")
 
-    def connect(self):
-        if self.client.connect():
-            self.connected = True
-            print("Modbus adapter connected")
-            return True
+        if not self.devices:
+            raise ValueError("No Modbus devices configured")
 
-        self.connected = False
-        raise ConnectionError("Modbus connection failed")
+    # ---------------------------------------------------------
+    # CONNECTION MANAGEMENT
+    # ---------------------------------------------------------
 
-    def write_point(self, name, value):
-        # Find the point and enforce its write permission.
-        point = self.table.get(name)
+    def connect(self, connection_name=None):
+        """
+        Connect one Modbus connection or all configured connections.
 
-        if not point.writable:
-            raise PermissionError(f"{name} is read-only")
+        Returns:
+            bool: True if all attempted connections succeeded.
+        """
 
-        # Find its Modbus mapping.
-        mapping = next(
-            (
-                item for point_name, item in self.mappings
-                if point_name == name
-            ),
-            None,
-        )
+        if connection_name is not None:
+            if connection_name not in self.clients:
+                raise ValueError(
+                    f"Unknown Modbus connection: {connection_name}"
+                )
 
-        if mapping is None:
-            raise ValueError(f"No Modbus mapping for {name}")
+            return self._connect_one(connection_name)
 
-        if not self.connected:
-            raise ConnectionError("Modbus adapter is not connected")
+        results = []
 
-        # Validate the requested engineering value.
+        for name in self.clients:
+            results.append(self._connect_one(name))
+
+        return all(results)
+
+    def _connect_one(self, name):
+        client = self.clients[name]
+
+        with self.locks[name]:
+            try:
+                if self.connected[name]:
+                    return True
+
+                if client.connect():
+                    self.connected[name] = True
+                    print(f"Modbus connection established: {name}")
+                    return True
+
+                self.connected[name] = False
+                print(f"Modbus connection failed: {name}")
+                return False
+
+            except (OSError, ModbusException) as error:
+                self.connected[name] = False
+                print(f"Modbus connection error ({name}): {error}")
+                return False
+
+    def is_connected(self, connection_name):
+        if connection_name not in self.connected:
+            raise ValueError(
+                f"Unknown Modbus connection: {connection_name}"
+            )
+
+        return self.connected[connection_name]
+
+    # ---------------------------------------------------------
+    # ENDPOINT RESOLUTION
+    # ---------------------------------------------------------
+
+    def _resolve_endpoint(self, endpoint):
+        if not isinstance(endpoint, dict):
+            raise ValueError("Endpoint must be a mapping")
+
+        device_name = endpoint.get("device")
+
+        if device_name not in self.devices:
+            raise ValueError(
+                f"Unknown Modbus device: {device_name}"
+            )
+
+        device = self.devices[device_name]
+        connection_name = device["connection"]
+
+        if not self.connected[connection_name]:
+            raise ConnectionError(
+                f"Modbus connection is unavailable: {connection_name}"
+            )
+
+        register_type = endpoint.get("register_type")
+
+        if register_type not in (
+            "holding_register",
+            "input_register",
+        ):
+            raise ValueError(
+                f"Unsupported register type: {register_type}"
+            )
+
+        address = endpoint.get("address")
+
+        if (
+            type(address) is not int
+            or not 0 <= address <= 65535
+        ):
+            raise ValueError(f"Invalid Modbus address: {address}")
+
+        datatype = endpoint.get("datatype")
+
+        if datatype not in self.SUPPORTED_DATATYPES:
+            raise NotImplementedError(
+                f"Modbus datatype not yet supported: {datatype}"
+            )
+
+        scale = endpoint.get("scale", 1)
+        offset = endpoint.get("offset", 0)
+
+        self._validate_number(scale, "scale")
+        self._validate_number(offset, "offset")
+
+        if scale == 0:
+            raise ValueError("Scale cannot be zero")
+
+        return {
+            "device": device_name,
+            "connection": connection_name,
+            "slave_id": device["slave_id"],
+            "address": address,
+            "register_type": register_type,
+            "datatype": datatype,
+            "scale": scale,
+            "offset": offset,
+        }
+
+    @staticmethod
+    def _validate_number(value, name):
         if (
             isinstance(value, bool)
             or not isinstance(value, (int, float))
             or not math.isfinite(value)
         ):
-            raise ValueError("Value must be a finite number")
+            raise ValueError(f"Invalid {name}: {value}")
 
-        scale = mapping.get("scale", 1)
+    # ---------------------------------------------------------
+    # REGISTER DECODING AND ENCODING
+    # ---------------------------------------------------------
 
+    @staticmethod
+    def _decode_register(raw, datatype):
         if (
-            isinstance(scale, bool)
-            or not isinstance(scale, (int, float))
-            or not math.isfinite(scale)
-            or scale <= 0
+            type(raw) is not int
+            or not 0 <= raw <= 65535
         ):
-            raise ValueError(f"Invalid scale: {scale}")
+            raise ValueError(f"Invalid register value: {raw}")
 
-        scaled_value = value * scale
-        register_value = round(scaled_value)
+        if datatype == "uint8":
+            if raw > 255:
+                raise ValueError(
+                    f"Register value exceeds uint8 range: {raw}"
+                )
+            return raw
 
-        # Reject values that cannot be represented at this scale.
-        if not math.isclose(
-            scaled_value, register_value, rel_tol=0, abs_tol=1e-9
-        ):
+        if datatype == "uint16":
+            return raw
+
+        if datatype == "int16":
+            return raw - 65536 if raw >= 32768 else raw
+
+        raise NotImplementedError(
+            f"Unsupported datatype: {datatype}"
+        )
+
+    @staticmethod
+    def _encode_register(value, datatype):
+        ranges = {
+            "uint8": (0, 255),
+            "uint16": (0, 65535),
+            "int16": (-32768, 32767),
+        }
+
+        if datatype not in ranges:
+            raise NotImplementedError(
+                f"Unsupported datatype: {datatype}"
+            )
+
+        minimum, maximum = ranges[datatype]
+
+        if not minimum <= value <= maximum:
             raise ValueError(
-                f"{value} cannot be represented with scale {scale}"
+                f"{datatype} value out of range: {value}"
             )
 
-        if not 0 <= register_value <= 65535:
-            raise ValueError(
-                f"Value outside unsigned 16-bit range: {register_value}"
-            )
+        if datatype == "int16" and value < 0:
+            return value + 65536
 
-        address = mapping["address"]
+        return value
 
-        try:
-            # Send the write request.
-            response = self.client.write_register(
-                address=address,
-                value=register_value,
-                device_id=1,
-            )
+    # ---------------------------------------------------------
+    # READ
+    # ---------------------------------------------------------
 
-            if response is None or response.isError():
-                print(f"Modbus write failed for {name}: {response}")
-                self.table.mark_stale(name)
-                return False
+    def read(self, endpoint):
+        """
+        Read a Modbus endpoint and return its engineering value.
 
-            # Read the register back to verify the actual stored value.
-            verification = self.client.read_holding_registers(
-                address=address,
-                count=1,
-                device_id=1,
-            )
+        Engineering value = raw register / scale + offset
+        """
 
-            if (
-                verification is None
-                or verification.isError()
-                or not hasattr(verification, "registers")
-                or len(verification.registers) != 1
-            ):
-                print(f"Write verification failed for {name}")
-                self.table.mark_stale(name)
-                return False
+        mapping = self._resolve_endpoint(endpoint)
 
-            actual_value = verification.registers[0]
+        connection_name = mapping["connection"]
+        client = self.clients[connection_name]
 
-            if actual_value != register_value:
-                print(
-                    f"Write mismatch for {name}: "
-                    f"expected {register_value}, got {actual_value}"
-                )
-                self.table.mark_stale(name)
-                return False
+        with self.locks[connection_name]:
+            try:
+                if mapping["register_type"] == "holding_register":
+                    response = client.read_holding_registers(
+                        address=mapping["address"],
+                        count=1,
+                        device_id=mapping["slave_id"],
+                    )
+                else:
+                    response = client.read_input_registers(
+                        address=mapping["address"],
+                        count=1,
+                        device_id=mapping["slave_id"],
+                    )
 
-            print(
-                f"Write verified: {name} = {value} "
-                f"(register {address} = {register_value})"
-            )
-
-            # Do not update the point table here.
-            # The normal polling cycle will read the confirmed value.
-            return True
-
-        except (ConnectionException, ModbusException) as error:
-            print(f"Modbus write communication error: {error}")
-
-            self.connected = False
-            self.client.close()
-            self.table.mark_stale(name)
-            return False
-
-
-    def poll_once(self):
-        try:
-            response = self.client.read_holding_registers(
-                address=self.start_address,
-                count=self.count,
-                device_id=1,
-            )
-
-            # Check for Modbus protocol errors.
-            if response is None or response.isError():
-                print("Modbus read error:", response)
-
-                for name, _ in self.mappings:
-                    self.table.mark_stale(name)
-
-                return
-
-            # Validate the complete response before updating any point.
-            if (
-                not hasattr(response, "registers")
-                or len(response.registers) != self.count
-            ):
-                received = (
-                    len(response.registers)
-                    if hasattr(response, "registers")
-                    else 0
-                )
-
-                print(
-                    f"Invalid Modbus response: expected "
-                    f"{self.count} registers, received {received}"
-                )
-
-                for name, _ in self.mappings:
-                    self.table.mark_stale(name)
-
-                return
-
-            # Decode all values before committing updates.
-            decoded_values = []
-
-            for name, mapping in self.mappings:
-                address = mapping["address"]
-                scale = mapping.get("scale", 1)
-
-                raw = response.registers[
-                    address - self.start_address
-                ]
+                if response is None or response.isError():
+                    raise ModbusAdapterError(
+                        f"Modbus read failed: {response}"
+                    )
 
                 if (
-                    not isinstance(raw, int)
-                    or isinstance(raw, bool)
-                    or not 0 <= raw <= 65535
+                    not hasattr(response, "registers")
+                    or len(response.registers) != 1
                 ):
-                    raise ValueError(
-                        f"Invalid register value for {name}: {raw}"
+                    raise ModbusAdapterError(
+                        "Invalid Modbus read response"
                     )
 
-                if not isinstance(scale, (int, float)) or scale <= 0:
-                    raise ValueError(
-                        f"Invalid scale for {name}: {scale}"
-                    )
-
-                value = raw / scale
-                decoded_values.append((name, value))
-
-            # Update only after every mapped value has been validated.
-            for name, value in decoded_values:
-                self.table.update(
-                    name,
-                    value,
-                    source="modbus"
+                raw = self._decode_register(
+                    response.registers[0],
+                    mapping["datatype"],
                 )
 
-        except (ConnectionException, ModbusException) as error:
-            print("Modbus communication error:", error)
+                return raw / mapping["scale"] + mapping["offset"]
 
-            self.connected = False
-            self.client.close()
+            except (ConnectionException, OSError) as error:
+                self._handle_connection_error(connection_name)
+                raise ConnectionError(
+                    f"Modbus communication failed: {error}"
+                ) from error
 
-            for name, _ in self.mappings:
-                self.table.mark_stale(name)
+            except ModbusException as error:
+                self._handle_connection_error(connection_name)
+                raise ModbusAdapterError(
+                    f"Modbus protocol error: {error}"
+                ) from error
 
-        except (ValueError, TypeError, IndexError) as error:
-            print("Invalid Modbus data:", error)
+    # ---------------------------------------------------------
+    # WRITE
+    # ---------------------------------------------------------
 
-            for name, _ in self.mappings:
-                self.table.mark_stale(name)
+    def write(self, endpoint, value):
+        """
+        Write an engineering value to a Modbus holding register.
+
+        Raw register = (engineering value - offset) * scale
+
+        The write is verified by reading the register back.
+        """
+
+        mapping = self._resolve_endpoint(endpoint)
+
+        if mapping["register_type"] != "holding_register":
+            raise PermissionError(
+                "Cannot write to a Modbus input register"
+            )
+
+        self._validate_number(value, "write value")
+
+        scaled_value = (
+            value - mapping["offset"]
+        ) * mapping["scale"]
+
+        self._validate_number(scaled_value, "scaled value")
+
+        register_value = round(scaled_value)
+
+        if not math.isclose(
+            scaled_value,
+            register_value,
+            rel_tol=0,
+            abs_tol=1e-9,
+        ):
+            raise ValueError(
+                f"Value {value} cannot be represented "
+                f"with scale {mapping['scale']}"
+            )
+
+        raw = self._encode_register(
+            register_value,
+            mapping["datatype"],
+        )
+
+        connection_name = mapping["connection"]
+        client = self.clients[connection_name]
+
+        with self.locks[connection_name]:
+            try:
+                response = client.write_register(
+                    address=mapping["address"],
+                    value=raw,
+                    device_id=mapping["slave_id"],
+                )
+
+                if response is None or response.isError():
+                    raise ModbusAdapterError(
+                        f"Modbus write failed: {response}"
+                    )
+
+                # Verify the register by reading it back.
+                verification = client.read_holding_registers(
+                    address=mapping["address"],
+                    count=1,
+                    device_id=mapping["slave_id"],
+                )
+
+                if (
+                    verification is None
+                    or verification.isError()
+                    or not hasattr(verification, "registers")
+                    or len(verification.registers) != 1
+                ):
+                    raise ModbusAdapterError(
+                        "Modbus write verification failed"
+                    )
+
+                actual = verification.registers[0]
+
+                if actual != raw:
+                    raise ModbusAdapterError(
+                        f"Write mismatch: expected {raw}, got {actual}"
+                    )
+
+                print(
+                    f"Modbus write verified: "
+                    f"{mapping['device']} "
+                    f"register {mapping['address']} = {value}"
+                )
+
+                return True
+
+            except (ConnectionException, OSError) as error:
+                self._handle_connection_error(connection_name)
+                raise ConnectionError(
+                    f"Modbus write communication failed: {error}"
+                ) from error
+
+            except ModbusException as error:
+                self._handle_connection_error(connection_name)
+                raise ModbusAdapterError(
+                    f"Modbus write protocol error: {error}"
+                ) from error
+
+    # ---------------------------------------------------------
+    # ERROR HANDLING
+    # ---------------------------------------------------------
+
+    def _handle_connection_error(self, connection_name):
+        self.connected[connection_name] = False
+
+        try:
+            self.clients[connection_name].close()
+        except OSError:
+            pass
+
+        print(
+            f"Modbus connection marked unavailable: "
+            f"{connection_name}"
+        )
+
+    # ---------------------------------------------------------
+    # SHUTDOWN
+    # ---------------------------------------------------------
 
     def close(self):
-        self.client.close()
-        self.connected = False
-
-
-def main():
-    from point_table import create_default_table
-    from config_validator import load_and_validate_config
-
-    config = load_and_validate_config()
-    table = create_default_table()
-    adapter = ModbusAdapter(table, config)
-
-    try:
-        while True:
-            if not adapter.connected:
+        for name, client in self.clients.items():
+            with self.locks[name]:
                 try:
-                    adapter.connect()
+                    client.close()
+                finally:
+                    self.connected[name] = False
 
-                except (ConnectionError, ModbusException) as error:
-                    print(
-                        f"Modbus unavailable: {error}. "
-                        "Retrying in 2 seconds..."
-                    )
-                    time.sleep(2)
-                    continue
-
-            adapter.poll_once()
-            print(table.snapshot())
-            time.sleep(1)
-
-    except KeyboardInterrupt:
-        print("Stopping Modbus adapter")
-
-    finally:
-        adapter.close()
-
-
-if __name__ == "__main__":
-    main()
+        print("Modbus adapter stopped")
