@@ -1,0 +1,49 @@
+connections:
+  modbus_bus:
+    protocol: modbus_rtu
+    port: /tmp/modbus-gateway
+    baudrate: 9600
+    parity: N
+    stopbits: 1
+    bytesize: 8
+    timeout_ms: 1000
+    retries: 3
+  bacnet_network:
+    protocol: bacnet_ip
+    local_address: 127.0.0.1/8:47809
+    local_device_instance: 9000
+devices:
+  plc:
+    connection: modbus_bus
+    slave_id: 1
+  building_controller:
+    connection: bacnet_network
+    device_instance: 1001
+    remote_address: 127.0.0.2:47808
+routes:
+  room_temperature:
+    direction: one_way
+    source:
+      device: building_controller
+      object_type: analog-input
+      object_instance: 1
+      property: present-value
+      datatype: real
+      scale: 1
+      offset: 0
+    destination:
+      device: plc
+      register_type: holding_register
+      address: 3
+      datatype: uint16
+      scale: 100
+      offset: 0
+logging:
+  level: INFO
+  file: logs/gateway.log
+  max_bytes: 5242880
+  backup_count: 3
+monitoring:
+  health_check_interval_ms: 1000
+  stale_after_ms: 3000
+  reconnect_interval_ms: 5000

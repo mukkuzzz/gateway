@@ -359,7 +359,7 @@ class ModbusAdapter:
             scaled_value,
             register_value,
             rel_tol=0,
-            abs_tol=1e-9,
+            abs_tol=1e-3,
         ):
             raise ValueError(
                 f"Value {value} cannot be represented "

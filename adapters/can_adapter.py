@@ -1,8 +1,6 @@
-
 import logging
 import math
 import threading
-import time
 
 import can
 
@@ -227,11 +225,8 @@ class CANAdapter:
             "offset": offset,
         }
 
-    def read(self, endpoint, timeout=1.0):
-        """Receive and decode the next matching CAN frame."""
-
-        resolved = self._resolve_endpoint(endpoint)
-        connection_name = resolved["connection"]
+    def receive_frame(self, connection_name, timeout=1.0):
+        """Receive one raw CAN frame from a connection."""
 
         if (
             isinstance(timeout, bool)
@@ -239,25 +234,34 @@ class CANAdapter:
             or not math.isfinite(timeout)
             or timeout < 0
         ):
-            raise ValueError("Timeout must be a finite non-negative number")
+            raise ValueError(
+                "Timeout must be a finite non-negative number"
+            )
+
+        if not self.is_connected(connection_name):
+            raise ConnectionError(
+                f"CAN connection is not connected: {connection_name}"
+            )
 
         with self.locks[connection_name]:
             bus = self.buses[connection_name]
 
             try:
-                message = bus.recv(timeout=timeout)
+                return bus.recv(timeout=timeout)
 
             except (can.CanError, OSError) as error:
-                self._handle_connection_error(
-                    connection_name,
-                    error,
-                )
+                self._handle_connection_error(connection_name, error)
                 raise ConnectionError(
                     f"CAN receive failed: {connection_name}"
                 ) from error
 
+    def decode_frame(self, endpoint, message):
+        """Decode a CAN frame for a configured endpoint."""
+
         if message is None:
             return None
+
+        resolved = self._resolve_endpoint(endpoint)
 
         if message.arbitration_id != resolved["can_id"]:
             return None
@@ -288,10 +292,19 @@ class CANAdapter:
             signed=resolved["signed"],
         )
 
-        return (
-            raw_value / resolved["scale"]
-            + resolved["offset"]
+        return raw_value / resolved["scale"] + resolved["offset"]
+
+    def read(self, endpoint, timeout=1.0):
+        """Receive and decode the next matching CAN frame."""
+
+        resolved = self._resolve_endpoint(endpoint)
+
+        message = self.receive_frame(
+            resolved["connection"],
+            timeout,
         )
+
+        return self.decode_frame(endpoint, message)
 
     def write(self, endpoint, value):
         """Encode and transmit a CAN signal."""
@@ -321,15 +334,16 @@ class CANAdapter:
                 "Value cannot be represented with configured scale"
             )
 
-        minimum = -(2 ** (
-            resolved["byte_length"] * 8 - 1
-        )) if resolved["signed"] else 0
+        minimum = (
+            -(2 ** (resolved["byte_length"] * 8 - 1))
+            if resolved["signed"]
+            else 0
+        )
 
         maximum = (
             2 ** (
-                resolved["byte_length"] * 8 - (
-                    1 if resolved["signed"] else 0
-                )
+                resolved["byte_length"] * 8
+                - (1 if resolved["signed"] else 0)
             )
         ) - 1
 
