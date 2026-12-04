@@ -1,6 +1,7 @@
-
 import argparse
 import logging
+import signal
+import sys
 import threading
 
 from config_validator import load_and_validate_config
@@ -41,6 +42,11 @@ class Gateway:
 
         self.stop_event = threading.Event()
 
+    def request_shutdown(self, signum, frame):
+        """Request graceful shutdown after an OS signal."""
+        logger.info("Shutdown signal received: %s", signum)
+        self.stop_event.set()
+
     def start(self):
         """Start the route engine and keep the gateway running."""
 
@@ -51,15 +57,18 @@ class Gateway:
 
             if not started:
                 logger.error("No route workers started")
-                return
+                return False
 
             logger.info("Industrial gateway is running")
 
             while not self.stop_event.is_set():
                 self.stop_event.wait(2)
 
+            return True
+
         except KeyboardInterrupt:
             logger.info("Shutdown requested")
+            return True
 
         except Exception:
             logger.exception("Gateway startup or runtime failure")
@@ -79,7 +88,7 @@ class Gateway:
         logger.info("Industrial gateway stopped")
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(
         description="Industrial Gateway"
     )
@@ -92,5 +101,18 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    gateway = Gateway(config_path=args.config)
-    gateway.start()
+    try:
+        gateway = Gateway(config_path=args.config)
+
+        signal.signal(signal.SIGTERM, gateway.request_shutdown)
+
+        started = gateway.start()
+        return 0 if started else 1
+
+    except Exception:
+        logger.exception("Gateway failed")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

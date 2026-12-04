@@ -5,6 +5,7 @@ import math
 import threading
 from concurrent.futures import TimeoutError as FutureTimeoutError
 
+from bacpypes3.apdu import ErrorRejectAbortNack
 from bacpypes3.argparse import SimpleArgumentParser
 from bacpypes3.app import Application
 
@@ -111,10 +112,14 @@ class BACnetAdapter:
                 "BACnet event loop is not running"
             )
 
-        future = asyncio.run_coroutine_threadsafe(
-            coroutine,
-            self.loop,
-        )
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                coroutine,
+                self.loop,
+            )
+        except Exception:
+            coroutine.close()
+            raise
 
         try:
             return future.result(timeout=timeout)
@@ -140,7 +145,6 @@ class BACnetAdapter:
         ])
 
         app = Application.from_args(args)
-
         return app
 
     def connect(self, connection_name=None):
@@ -346,12 +350,20 @@ class BACnetAdapter:
                 + resolved["offset"]
             )
 
+        except ErrorRejectAbortNack:
+            logger.warning(
+                "BACnet read rejected for %s",
+                resolved["device"],
+            )
+            raise BACnetAdapterError(
+                f"BACnet read rejected for {resolved['device']}"
+            ) from None
+
         except Exception:
             logger.exception(
                 "BACnet read failed for %s",
                 resolved["device"],
             )
-
             self._handle_connection_error(connection_name)
             raise
 
@@ -367,7 +379,6 @@ class BACnetAdapter:
             timeout=self.request_timeout,
         )
 
-        # BACpypes3 returns None for a successful WriteProperty ACK.
         if result is not None:
             raise BACnetAdapterError(
                 f"BACnet write rejected: {result!r}"
@@ -389,13 +400,11 @@ class BACnetAdapter:
 
         resolved = self._resolve_endpoint(endpoint)
 
-        # Analog Input objects are read-only.
         if resolved["object_type"] == "analog-input":
             raise PermissionError(
                 "BACnet analog-input objects are read-only"
             )
 
-        # The initial implementation supports writes to analog-value.
         if resolved["object_type"] != "analog-value":
             raise PermissionError(
                 "BACnet writes currently support analog-value objects only"
@@ -456,12 +465,20 @@ class BACnetAdapter:
 
             return True
 
+        except ErrorRejectAbortNack:
+            logger.warning(
+                "BACnet write rejected for %s",
+                resolved["device"],
+            )
+            raise BACnetAdapterError(
+                f"BACnet write rejected for {resolved['device']}"
+            ) from None
+
         except Exception:
             logger.exception(
                 "BACnet write failed for %s",
                 resolved["device"],
             )
-
             self._handle_connection_error(connection_name)
             raise
 
@@ -513,8 +530,6 @@ class BACnetAdapter:
                 self.apps[name] = None
                 self.connected[name] = False
 
-            # Stop the shared event loop only when all applications
-            # have been closed.
             if not any(self.connected.values()):
                 if self.loop and self.loop.is_running():
                     self.loop.call_soon_threadsafe(

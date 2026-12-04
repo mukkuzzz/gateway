@@ -1,4 +1,5 @@
-
+from bacpypes3.apdu import ErrorRejectAbortNack
+from adapters.bacnet_adapter import BACnetAdapterError
 import unittest
 from unittest.mock import patch
 
@@ -199,7 +200,47 @@ class TestBACnetRouteAdapter(unittest.TestCase):
 
         with self.assertRaises(Exception):
             self.adapter.read(endpoint)
+    def test_read_rejection_does_not_close_connection(self):
+        endpoint = self.make_endpoint()
 
+        def reject(coroutine, timeout):
+            coroutine.close()
+            raise ErrorRejectAbortNack("read rejected")
+
+        with patch.object(
+            self.adapter,
+            "_run_async",
+            side_effect=reject,
+        ):
+            with self.assertRaises(BACnetAdapterError):
+                self.adapter.read(endpoint)
+
+        self.assertTrue(
+            self.adapter.is_connected("bacnet_network_1")
+        )
+        self.assertFalse(self.app1.closed)
+
+    def test_write_rejection_does_not_close_connection(self):
+        endpoint = self.make_endpoint()
+
+        def reject(coroutine, timeout):
+            coroutine.close()
+            raise ErrorRejectAbortNack("write rejected")
+
+        with patch.object(
+            self.adapter,
+            "_run_async",
+            side_effect=reject,
+        ):
+            with self.assertRaises(BACnetAdapterError):
+                self.adapter.write(endpoint, 25.0)
+
+        self.assertTrue(
+            self.adapter.is_connected("bacnet_network_1")
+        )
+        self.assertFalse(self.app1.closed)
+
+        
     def test_close_shuts_down_connections(self):
         self.adapter.close()
 
