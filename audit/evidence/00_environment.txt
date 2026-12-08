@@ -1,0 +1,24 @@
+Audit started: 2026-12-04T16:39:39+05:30
+PWD: /home/mukkuzzz/gateway
+HEAD: 63d49e04b79dffcb01aad18d61735d45d720e5b9
+
+git status --porcelain:
+?? audit/
+
+Python: Python 3.14.10
+Kernel: Linux arch 7.3.6-arch1-1 #1 SMP PREEMPT_DYNAMIC Tue, 24 Nov 2026 04:08:01 +0000 x86_64 GNU/Linux
+
+vcan:
+vcan0            UNKNOWN        <NOARP,UP,LOWER_UP> 
+vcan1            UNKNOWN        <NOARP,UP,LOWER_UP> 
+
+pip list:
+bacpypes3==0.1.0
+packaging==26.4
+pip==26.3
+pymodbus==3.16.2
+pyserial==3.5
+python-can==4.6.1
+PyYAML==6.0.4
+typing_extensions==4.16.0
+wrapt==1.17.3

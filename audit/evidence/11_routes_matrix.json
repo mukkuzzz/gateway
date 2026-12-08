@@ -1,0 +1,60 @@
+{
+  "can_transport": "SocketCAN/vcan0 (real vcan integration)",
+  "socketcan_tested": true,
+  "rows": [
+    {
+      "combination": "BACnet -> Modbus",
+      "route": "R1",
+      "source": "BACnet AI1 = 30.25",
+      "conversion": "real -> uint16, destination scale 100",
+      "expected": "HR3 raw = 3025",
+      "actual": "HR3 raw = 3025.0",
+      "status": "PASS"
+    },
+    {
+      "combination": "Modbus -> BACnet",
+      "route": "R6",
+      "source": "Modbus HR2 raw = 6789 (source scale 100) -> 67.89",
+      "conversion": "source scale 100; real destination",
+      "expected": "AV3 = 67.89",
+      "actual": "AV3 = 67.88999938964844",
+      "status": "PASS"
+    },
+    {
+      "combination": "Modbus -> CAN",
+      "route": "R2",
+      "source": "Modbus HR1 = 4321",
+      "conversion": "uint16, scale 1",
+      "expected": "CAN 0x101 first two bytes = 10e1",
+      "actual": "CAN 0x101 frame = 10e1000000000000",
+      "status": "PASS"
+    },
+    {
+      "combination": "CAN -> Modbus",
+      "route": "R5",
+      "source": "CAN 0x200 = 800",
+      "conversion": "uint16, scale 1 (bidirectional)",
+      "expected": "HR5 raw = 800",
+      "actual": "HR5 raw = 800.0",
+      "status": "PASS"
+    },
+    {
+      "combination": "CAN -> BACnet",
+      "route": "R3",
+      "source": "CAN 0x102 = 1200",
+      "conversion": "uint16 -> real, scale 1",
+      "expected": "AV2 = 1200.0",
+      "actual": "AV2 = 1200.0",
+      "status": "PASS"
+    },
+    {
+      "combination": "BACnet -> CAN",
+      "route": "R7",
+      "source": "BACnet AI2 = 14.25",
+      "conversion": "real -> uint16, destination signal scale 100",
+      "expected": "CAN 0x103 first two bytes = 0591 (1425)",
+      "actual": "CAN 0x103 frame = 0591000000000000",
+      "status": "PASS"
+    }
+  ]
+}

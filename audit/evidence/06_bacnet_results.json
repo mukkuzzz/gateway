@@ -1,0 +1,117 @@
+[
+  {
+    "test": "BACnet simulator started",
+    "status": "PASS",
+    "detail": "listening 127.0.0.1/8:47808"
+  },
+  {
+    "test": "adapter.connect",
+    "status": "PASS",
+    "detail": "connected=True"
+  },
+  {
+    "test": "independent BACnet client started",
+    "status": "PASS",
+    "detail": "127.0.0.1/8:47810"
+  },
+  {
+    "test": "read AI1 temperature",
+    "status": "PASS",
+    "detail": "value=22.510000228881836 expected-range=[20.0,40.0]"
+  },
+  {
+    "test": "read AI2 pressure",
+    "status": "PASS",
+    "detail": "value=104.76000213623047 expected-range=[100.0,200.0]"
+  },
+  {
+    "test": "read AI3 speed",
+    "status": "PASS",
+    "detail": "value=1092.0 expected-range=[0.0,1500.0]"
+  },
+  {
+    "test": "read AV1 setpoint",
+    "status": "PASS",
+    "detail": "value=25.0"
+  },
+  {
+    "test": "write AV1 + independent read",
+    "status": "PASS",
+    "detail": "wrote=30.0 independent-read=30.0"
+  },
+  {
+    "test": "write AV1 scale/offset + independent read",
+    "status": "PASS",
+    "detail": "raw=280.0 engineering=30.0"
+  },
+  {
+    "test": "independent client write AV1",
+    "status": "PASS",
+    "detail": "value=25.0"
+  },
+  {
+    "test": "analog-input write rejected",
+    "status": "PASS",
+    "detail": "BACnet analog-input objects are read-only"
+  },
+  {
+    "test": "unsupported datatype rejected",
+    "status": "PASS",
+    "detail": "Unsupported BACnet datatype: string"
+  },
+  {
+    "test": "invalid scale rejected",
+    "status": "PASS",
+    "detail": "BACnet scale must be finite and positive"
+  },
+  {
+    "test": "protocol rejection for missing object",
+    "status": "PASS",
+    "detail": "BACnet read rejected for building_controller"
+  },
+  {
+    "test": "connection survives protocol rejection",
+    "status": "PASS",
+    "detail": "connected=True"
+  },
+  {
+    "test": "BACnet timeout handling",
+    "status": "PASS",
+    "detail": "TimeoutError: BACnet operation timed out; elapsed=1.01s"
+  },
+  {
+    "test": "short adapter marked down after timeout",
+    "status": "PASS",
+    "detail": "connected=False"
+  },
+  {
+    "test": "simulator disappearance detected",
+    "status": "PASS",
+    "detail": "TimeoutError: BACnet operation timed out"
+  },
+  {
+    "test": "adapter connection closed after simulator loss",
+    "status": "PASS",
+    "detail": "connected=False"
+  },
+  {
+    "test": "adapter reconnect after simulator restart",
+    "status": "PASS",
+    "detail": "connected=True"
+  },
+  {
+    "test": "read after simulator restart",
+    "status": "PASS",
+    "detail": "value=31.110000610351562"
+  },
+  {
+    "test": "adapter shutdown",
+    "status": "PASS",
+    "detail": "closed"
+  },
+  {
+    "test": "event loop thread stopped",
+    "status": "PASS",
+    "detail": "alive=False"
+  }
+]

@@ -1,0 +1,127 @@
+[
+  {
+    "test": "PTY creation",
+    "status": "PASS",
+    "detail": "/tmp/modbus-sim and /tmp/modbus-gateway created by socat"
+  },
+  {
+    "test": "adapter.connect",
+    "status": "PASS",
+    "detail": "connected=True"
+  },
+  {
+    "test": "read holding register HR3",
+    "status": "PASS",
+    "detail": "value=2500.0"
+  },
+  {
+    "test": "read temperature HR0",
+    "status": "PASS",
+    "detail": "value=25.0 expected-range=[20.0,40.0]"
+  },
+  {
+    "test": "read pressure HR1",
+    "status": "PASS",
+    "detail": "value=101.3 expected-range=[100.0,200.0]"
+  },
+  {
+    "test": "read speed HR2",
+    "status": "PASS",
+    "detail": "value=0.0 expected-range=[0.0,1500.0]"
+  },
+  {
+    "test": "write+readback uint16 scale=100",
+    "status": "PASS",
+    "detail": "wrote=30.0 read=30.0"
+  },
+  {
+    "test": "write+readback uint8",
+    "status": "PASS",
+    "detail": "wrote=200 read=200.0"
+  },
+  {
+    "test": "write+readback int16",
+    "status": "PASS",
+    "detail": "wrote=-100 read=-100.0"
+  },
+  {
+    "test": "write+readback scale/offset",
+    "status": "PASS",
+    "detail": "wrote=30.0 read=30.0"
+  },
+  {
+    "test": "read input register",
+    "status": "PASS",
+    "detail": "value=0.0"
+  },
+  {
+    "test": "invalid slave id rejected",
+    "status": "PASS",
+    "detail": "Modbus read failed: ExceptionResponse(dev_id=9, function_code=131, exception_code=4)"
+  },
+  {
+    "test": "invalid register rejected",
+    "status": "PASS",
+    "detail": "Modbus read failed: ExceptionResponse(dev_id=1, function_code=131, exception_code=2)"
+  },
+  {
+    "test": "unsupported datatype rejected",
+    "status": "PASS",
+    "detail": "Modbus datatype not yet supported: float"
+  },
+  {
+    "test": "non-representable value rejected",
+    "status": "PASS",
+    "detail": "Value 1.05 cannot be represented with scale 10"
+  },
+  {
+    "test": "timeout handling",
+    "status": "PASS",
+    "detail": "ModbusAdapterError: Modbus protocol error: Modbus Error: [Input/Output] No response received after 3 retries, continue with next request; elapsed=4.01s"
+  },
+  {
+    "test": "connection marked down after timeout",
+    "status": "PASS",
+    "detail": "connected=False"
+  },
+  {
+    "test": "read after disconnect fails fast",
+    "status": "PASS",
+    "detail": "Modbus connection is unavailable: modbus_bus"
+  },
+  {
+    "test": "manual adapter reconnect",
+    "status": "PASS",
+    "detail": "connected=True"
+  },
+  {
+    "test": "read after manual reconnect",
+    "status": "PASS",
+    "detail": "value=2500.0"
+  },
+  {
+    "test": "serial link drop detected",
+    "status": "PASS",
+    "detail": "ConnectionError: Modbus communication failed: Modbus Error: [Connection] ModbusSerialClient /tmp/modbus-gateway:0"
+  },
+  {
+    "test": "connection marked down after link drop",
+    "status": "PASS",
+    "detail": "connected=False"
+  },
+  {
+    "test": "reconnect after serial link restored",
+    "status": "PASS",
+    "detail": "connected=True"
+  },
+  {
+    "test": "read after link restore",
+    "status": "PASS",
+    "detail": "value=2500.0"
+  },
+  {
+    "test": "adapter shutdown",
+    "status": "PASS",
+    "detail": "closed"
+  }
+]

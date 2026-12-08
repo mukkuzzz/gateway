@@ -221,6 +221,84 @@ class TestModbusRouteAdapter(unittest.TestCase):
             device_id=2,
         )
 
+    def test_read_applies_offset(self):
+        client = self.clients["/dev/ttyUSB0"]
+
+        client.read_holding_registers.return_value = MagicMock(
+            registers=[2500],
+            isError=lambda: False,
+        )
+
+        endpoint = {
+            "device": "plc_2",
+            "register_type": "holding_register",
+            "address": 100,
+            "datatype": "uint16",
+            "scale": 100,
+            "offset": 5,
+        }
+
+        value = self.adapter.read(endpoint)
+
+        self.assertEqual(value, 30.0)
+
+    def test_write_applies_offset(self):
+        client = self.clients["/dev/ttyUSB0"]
+
+        client.write_register.return_value = MagicMock(
+            isError=lambda: False,
+        )
+
+        client.read_holding_registers.return_value = MagicMock(
+            registers=[2500],
+            isError=lambda: False,
+        )
+
+        endpoint = {
+            "device": "plc_2",
+            "register_type": "holding_register",
+            "address": 101,
+            "datatype": "uint16",
+            "scale": 100,
+            "offset": 5,
+        }
+
+        result = self.adapter.write(endpoint, 30.0)
+
+        self.assertTrue(result)
+
+        client.write_register.assert_called_once_with(
+            address=101,
+            value=2500,
+            device_id=2,
+        )
+
+    def test_write_rejects_non_representable_value(self):
+        endpoint = {
+            "device": "plc_2",
+            "register_type": "holding_register",
+            "address": 101,
+            "datatype": "uint16",
+            "scale": 100,
+            "offset": 0,
+        }
+
+        with self.assertRaises(ValueError):
+            self.adapter.write(endpoint, 30.005)
+
+    def test_write_rejects_out_of_range_value(self):
+        endpoint = {
+            "device": "plc_2",
+            "register_type": "holding_register",
+            "address": 101,
+            "datatype": "uint8",
+            "scale": 1,
+            "offset": 0,
+        }
+
+        with self.assertRaises(ValueError):
+            self.adapter.write(endpoint, 300)
+
     def test_input_register_write_rejected(self):
         endpoint = {
             "device": "plc_1",

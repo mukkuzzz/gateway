@@ -1,0 +1,202 @@
+[
+  {
+    "test": "CAN transport selected",
+    "status": "PASS",
+    "detail": "SocketCAN/vcan0 (real vcan integration)"
+  },
+  {
+    "test": "temporary route config written",
+    "status": "PASS",
+    "detail": "/tmp/gateway-audit/route_config.yaml"
+  },
+  {
+    "test": "socat PTY pair created",
+    "status": "PASS",
+    "detail": "/tmp/modbus-sim <-> /tmp/modbus-gateway"
+  },
+  {
+    "test": "controlled Modbus RTU slave started",
+    "status": "PASS",
+    "detail": "/tmp/modbus-sim"
+  },
+  {
+    "test": "controlled BACnet/IP simulator started",
+    "status": "PASS",
+    "detail": "127.0.0.1/8:47808"
+  },
+  {
+    "test": "independent BACnet client started",
+    "status": "PASS",
+    "detail": "127.0.0.1/8:47810"
+  },
+  {
+    "test": "independent CAN peer opened",
+    "status": "PASS",
+    "detail": "SocketCAN/vcan0 (real vcan integration)"
+  },
+  {
+    "test": "source values prepared",
+    "status": "PASS",
+    "detail": "AI1=25.5, AI2=12.75, HR1=1234, HR2=2534, AV1=22.5, HR5=500, CAN 0x200=500"
+  },
+  {
+    "test": "independent read BACnet AI1",
+    "status": "PASS",
+    "detail": "value=25.5"
+  },
+  {
+    "test": "independent read BACnet AV1",
+    "status": "PASS",
+    "detail": "value=22.5"
+  },
+  {
+    "test": "independent read BACnet AI2",
+    "status": "PASS",
+    "detail": "value=12.75"
+  },
+  {
+    "test": "production Gateway/RouteEngine started",
+    "status": "PASS",
+    "detail": "started=True"
+  },
+  {
+    "test": "R5 CAN destination baseline sent",
+    "status": "PASS",
+    "detail": "0x200=500"
+  },
+  {
+    "test": "R1 BACnet AI1 -> Modbus HR3 initial",
+    "status": "PASS",
+    "detail": "HR3 raw=2550 expected=2550"
+  },
+  {
+    "test": "R2 Modbus HR1 -> CAN 0x101 initial",
+    "status": "PASS",
+    "detail": "frame=04d2000000000000 expected=04d2000000000000"
+  },
+  {
+    "test": "R4 BACnet AV1 -> Modbus HR4 initial",
+    "status": "PASS",
+    "detail": "HR4 raw=225 expected=225"
+  },
+  {
+    "test": "R3 CAN 0x102 -> BACnet AV2 initial",
+    "status": "PASS",
+    "detail": "AV2=900.0 expected=900.0"
+  },
+  {
+    "test": "R6 Modbus HR2 -> BACnet AV3 initial",
+    "status": "PASS",
+    "detail": "HR2 raw=2534 AV3=25.34000015258789 expected=25.34"
+  },
+  {
+    "test": "R7 BACnet AI2 -> CAN 0x103 initial",
+    "status": "PASS",
+    "detail": "AI2=12.75 frame=04fb000000000000 expected=04fb000000000000"
+  },
+  {
+    "test": "R1 changed source BACnet AI1 -> Modbus HR3",
+    "status": "PASS",
+    "detail": "AI1=30.25 HR3 raw=3025 expected=3025"
+  },
+  {
+    "test": "R2 changed source Modbus HR1 -> CAN 0x101",
+    "status": "PASS",
+    "detail": "HR1=4321 frame=10e1000000000000 expected=10e1000000000000"
+  },
+  {
+    "test": "R4 changed source BACnet AV1 -> Modbus HR4",
+    "status": "PASS",
+    "detail": "AV1=26.7 HR4 raw=267 expected=267"
+  },
+  {
+    "test": "R3 changed source CAN 0x102 -> BACnet AV2",
+    "status": "PASS",
+    "detail": "AV2=1200.0 expected=1200.0"
+  },
+  {
+    "test": "R6 changed source Modbus HR2 -> BACnet AV3",
+    "status": "PASS",
+    "detail": "HR2 raw=6789 AV3=67.88999938964844 expected=67.89"
+  },
+  {
+    "test": "R7 changed source BACnet AI2 -> CAN 0x103",
+    "status": "PASS",
+    "detail": "AI2=14.25 frame=0591000000000000 expected=0591000000000000"
+  },
+  {
+    "test": "R5 bidirectional Modbus HR5 -> CAN 0x200",
+    "status": "PASS",
+    "detail": "HR5=700 frame=02bc000000000000"
+  },
+  {
+    "test": "R5 bidirectional CAN 0x200 -> Modbus HR5",
+    "status": "PASS",
+    "detail": "CAN=800 HR5 raw=800 expected=800"
+  },
+  {
+    "test": "R5 echo stability (no oscillation)",
+    "status": "PASS",
+    "detail": "HR5 raw=800 after 1s expected=800"
+  },
+  {
+    "test": "independent Modbus verifier connected",
+    "status": "PASS",
+    "detail": "connected=True"
+  },
+  {
+    "test": "independent Modbus read R1 destination HR3",
+    "status": "PASS",
+    "detail": "address=3 value=3025.0 expected=3025"
+  },
+  {
+    "test": "independent Modbus read R4 destination HR4",
+    "status": "PASS",
+    "detail": "address=4 value=267.0 expected=267"
+  },
+  {
+    "test": "independent Modbus read R2 source HR1",
+    "status": "PASS",
+    "detail": "address=1 value=4321.0 expected=4321"
+  },
+  {
+    "test": "independent Modbus read R6 source HR2",
+    "status": "PASS",
+    "detail": "address=2 value=6789.0 expected=6789"
+  },
+  {
+    "test": "independent Modbus read R5 CAN->Modbus destination HR5",
+    "status": "PASS",
+    "detail": "address=5 value=800.0 expected=800"
+  },
+  {
+    "test": "independent BACnet read R3 destination AV2",
+    "status": "PASS",
+    "detail": "AV2=1200.0 expected=1200.0"
+  },
+  {
+    "test": "independent BACnet read R6 destination AV3",
+    "status": "PASS",
+    "detail": "AV3=67.88999938964844 expected=67.89"
+  },
+  {
+    "test": "independent BACnet read R7 source AI2",
+    "status": "PASS",
+    "detail": "AI2=14.25 expected=14.25"
+  },
+  {
+    "test": "six-route directed matrix",
+    "status": "PASS",
+    "detail": "6/6 PASS; CAN transport: SocketCAN/vcan0 (real vcan integration)"
+  },
+  {
+    "test": "independent BACnet source reads",
+    "status": "PASS",
+    "detail": "AI1=30.25 expected=30.25; AV1=26.700000762939453 expected=26.7"
+  },
+  {
+    "test": "gateway shutdown",
+    "status": "PASS",
+    "detail": "engine stopped and adapters closed"
+  }
+]

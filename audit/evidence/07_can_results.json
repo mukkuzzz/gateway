@@ -1,0 +1,172 @@
+[
+  {
+    "test": "SocketCAN interface available",
+    "status": "PASS",
+    "detail": "vcan0            UNKNOWN        <NOARP,UP,LOWER_UP>"
+  },
+  {
+    "test": "adapter.connect",
+    "status": "PASS",
+    "detail": "connected=True"
+  },
+  {
+    "test": "independent peer bus opened",
+    "status": "PASS",
+    "detail": "vcan0"
+  },
+  {
+    "test": "receive/decode uint16 big-endian",
+    "status": "PASS",
+    "detail": "got=1500.0 expected=1500"
+  },
+  {
+    "test": "receive/decode uint8",
+    "status": "PASS",
+    "detail": "got=42.0 expected=42"
+  },
+  {
+    "test": "receive/decode int16",
+    "status": "PASS",
+    "detail": "got=-2.0 expected=-2"
+  },
+  {
+    "test": "receive/decode little-endian uint16",
+    "status": "PASS",
+    "detail": "got=1500.0 expected=1500"
+  },
+  {
+    "test": "receive/decode byte offset 2",
+    "status": "PASS",
+    "detail": "got=1500.0 expected=1500"
+  },
+  {
+    "test": "receive/decode extended identifier",
+    "status": "PASS",
+    "detail": "got=100.0 expected=100"
+  },
+  {
+    "test": "receive/decode scaling and offset",
+    "status": "PASS",
+    "detail": "got=30.0 expected=30.0"
+  },
+  {
+    "test": "wrong CAN ID ignored",
+    "status": "PASS",
+    "detail": "got=None"
+  },
+  {
+    "test": "remote frame ignored",
+    "status": "PASS",
+    "detail": "got=None"
+  },
+  {
+    "test": "short payload rejected",
+    "status": "PASS",
+    "detail": "Received CAN frame is shorter than configured payload"
+  },
+  {
+    "test": "write/encode uint16 big-endian",
+    "status": "PASS",
+    "detail": "frame=05dc000000000000 expected=05dc000000000000"
+  },
+  {
+    "test": "write/encode uint8",
+    "status": "PASS",
+    "detail": "frame=2a00000000000000 expected=2a00000000000000"
+  },
+  {
+    "test": "write/encode int16",
+    "status": "PASS",
+    "detail": "frame=fffe000000000000 expected=fffe000000000000"
+  },
+  {
+    "test": "write/encode little-endian uint16",
+    "status": "PASS",
+    "detail": "frame=dc05000000000000 expected=dc05000000000000"
+  },
+  {
+    "test": "write/encode byte offset 2",
+    "status": "PASS",
+    "detail": "frame=000005dc00000000 expected=000005dc00000000"
+  },
+  {
+    "test": "write/encode extended identifier",
+    "status": "PASS",
+    "detail": "frame=0064000000000000 expected=0064000000000000"
+  },
+  {
+    "test": "write/encode scaling and offset",
+    "status": "PASS",
+    "detail": "frame=09c4000000000000 expected=09c4000000000000"
+  },
+  {
+    "test": "invalid standard CAN ID rejected",
+    "status": "PASS",
+    "detail": "Standard CAN ID must be 0\u20132047"
+  },
+  {
+    "test": "invalid extended CAN ID rejected",
+    "status": "PASS",
+    "detail": "Extended CAN ID is out of range"
+  },
+  {
+    "test": "unsupported datatype rejected",
+    "status": "PASS",
+    "detail": "Unsupported CAN datatype: float"
+  },
+  {
+    "test": "value outside uint16 rejected",
+    "status": "PASS",
+    "detail": "Value exceeds uint16 range"
+  },
+  {
+    "test": "non-representable scaled value rejected",
+    "status": "PASS",
+    "detail": "Value cannot be represented with configured scale"
+  },
+  {
+    "test": "invalid payload length rejected",
+    "status": "PASS",
+    "detail": "Classic CAN payload length must be between 1 and 8"
+  },
+  {
+    "test": "unknown device rejected",
+    "status": "PASS",
+    "detail": "'Unknown CAN device: unknown'"
+  },
+  {
+    "test": "multi-signal frame clobbering confirmed",
+    "status": "PASS",
+    "detail": "first=1111000000000000 second=0000222200000000"
+  },
+  {
+    "test": "transmission failure detected",
+    "status": "PASS",
+    "detail": "ValueError: file descriptor cannot be a negative integer (-1)"
+  },
+  {
+    "test": "connection marked down after transmission failure",
+    "status": "FAIL",
+    "detail": "connected=True"
+  },
+  {
+    "test": "adapter reconnect",
+    "status": "PASS",
+    "detail": "connected"
+  },
+  {
+    "test": "write after reconnect",
+    "status": "PASS",
+    "detail": "frame=0309000000000000"
+  },
+  {
+    "test": "adapter shutdown",
+    "status": "PASS",
+    "detail": "closed"
+  },
+  {
+    "test": "peer bus unaffected by adapter shutdown",
+    "status": "PASS",
+    "detail": "received=True"
+  }
+]

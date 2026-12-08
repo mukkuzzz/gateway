@@ -1,0 +1,162 @@
+[
+  {
+    "test": "fault-injection fixtures started",
+    "status": "PASS",
+    "detail": "Modbus RTU, BACnet/IP, vcan0"
+  },
+  {
+    "test": "gateway started for fault tests",
+    "status": "PASS",
+    "detail": "started=True"
+  },
+  {
+    "test": "baseline R1",
+    "status": "PASS",
+    "detail": "HR3=2000 expected=2000"
+  },
+  {
+    "test": "baseline R2",
+    "status": "PASS",
+    "detail": "CAN 0x101 received"
+  },
+  {
+    "test": "baseline R4",
+    "status": "PASS",
+    "detail": "HR4=200 expected=200"
+  },
+  {
+    "test": "F1 destination write failure occurred",
+    "status": "PASS",
+    "detail": "write_failure_events=1 detail=['Write failed: route=r1 destination=destination']"
+  },
+  {
+    "test": "F1 unchanged bad value is not retried",
+    "status": "PASS",
+    "detail": "events=1 expected exactly 1 (known no-retry defect)"
+  },
+  {
+    "test": "F1 destination unchanged after failed write",
+    "status": "PASS",
+    "detail": "HR3=2000 expected=2000"
+  },
+  {
+    "test": "F1 R2 continues after R1 write failure",
+    "status": "PASS",
+    "detail": "CAN 0x101 received"
+  },
+  {
+    "test": "F1 R3 continues after R1 write failure",
+    "status": "PASS",
+    "detail": "AV2=1100.0 expected=1100"
+  },
+  {
+    "test": "F1 R4 continues after R1 write failure",
+    "status": "PASS",
+    "detail": "HR4=233 expected=233"
+  },
+  {
+    "test": "F1 recovery on changed source value",
+    "status": "PASS",
+    "detail": "HR3=2050 expected=2050"
+  },
+  {
+    "test": "F2 BACnet simulator stopped",
+    "status": "PASS",
+    "detail": "127.0.0.1/8:47808"
+  },
+  {
+    "test": "F2 BACnet connection marked down",
+    "status": "PASS",
+    "detail": "down=True"
+  },
+  {
+    "test": "F2 R2 continues while BACnet is down",
+    "status": "PASS",
+    "detail": "frame=014d000000000000 expected=014d000000000000"
+  },
+  {
+    "test": "F2 BACnet simulator restarted",
+    "status": "PASS",
+    "detail": "127.0.0.1/8:47808"
+  },
+  {
+    "test": "F2 automatic reconnect absent",
+    "status": "PASS",
+    "detail": "HR3=2050 expected unchanged 2050"
+  },
+  {
+    "test": "F2 BACnet adapter still marked down",
+    "status": "PASS",
+    "detail": "connected=False"
+  },
+  {
+    "test": "F2 manual BACnet reconnect",
+    "status": "PASS",
+    "detail": "connected=True"
+  },
+  {
+    "test": "F2 route resumes after manual reconnect",
+    "status": "PASS",
+    "detail": "HR3=2750 expected=2750"
+  },
+  {
+    "test": "F3 Modbus connection marked down",
+    "status": "PASS",
+    "detail": "down=True"
+  },
+  {
+    "test": "F3 R3 continues while Modbus is down",
+    "status": "PASS",
+    "detail": "AV2=1400.0 expected=1400"
+  },
+  {
+    "test": "F3 Modbus serial peer restarted",
+    "status": "PASS",
+    "detail": "/tmp/modbus-sim <-> /tmp/modbus-gateway"
+  },
+  {
+    "test": "F3 automatic Modbus reconnect absent",
+    "status": "PASS",
+    "detail": "HR3=0 expected unchanged 0 (new slave datastore)"
+  },
+  {
+    "test": "F3 Modbus adapter still marked down",
+    "status": "PASS",
+    "detail": "connected=False"
+  },
+  {
+    "test": "F3 manual Modbus reconnect",
+    "status": "PASS",
+    "detail": "connected=True"
+  },
+  {
+    "test": "F3 route resumes after manual reconnect",
+    "status": "PASS",
+    "detail": "HR3=2900 expected=2900"
+  },
+  {
+    "test": "F4 shutdown completed during active traffic",
+    "status": "PASS",
+    "detail": "elapsed=0.15s"
+  },
+  {
+    "test": "F4 all route worker threads stopped",
+    "status": "PASS",
+    "detail": "alive=[]"
+  },
+  {
+    "test": "F5 partial startup reports running",
+    "status": "PASS",
+    "detail": "started=True (known partial-startup defect)"
+  },
+  {
+    "test": "F5 Modbus connected in partial startup",
+    "status": "PASS",
+    "detail": "modbus_bus up"
+  },
+  {
+    "test": "F5 CAN failed in partial startup",
+    "status": "PASS",
+    "detail": "can_bus down"
+  }
+]
