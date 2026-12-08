@@ -16,6 +16,9 @@ logs/
 *.tmp
 *.bak
 
+# Local HMI build output
+hmi/build/
+
 # Local environment and secrets
 .env
 .env.*
