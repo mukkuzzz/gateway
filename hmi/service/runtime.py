@@ -1,31 +1,31 @@
-"""Single-owner Gateway runtime for the HMI service.
+"""Single-owner live Gateway runtime for the HMI service.
 
-Exactly one real Gateway instance is owned by this process.  Starting a second
-instance while one is running is rejected.  A separately running
-``gateway.py`` process is not detected; the service README documents that the
-service must be the only owner of the configured buses.
+Exactly one real Gateway instance is owned by this process, loaded from the
+explicitly supplied configuration path.  There is no demo mode, no simulator
+fallback, no virtual CAN transport and no configuration discovery.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import threading
 import time
+from pathlib import Path
 
 from .events import install_log_capture, remove_log_capture, utc_timestamp
-from .routes import DEMO_ROUTE_ORDER, build_route_definitions
+from .routes import build_route_definitions
 from .snapshot import PROTOCOL_ORDER, SnapshotStore
 from .transport import (
-    can_info,
     bacnet_info,
-    detect_can_transport,
+    can_info,
     modbus_info,
 )
 
 logger = logging.getLogger(__name__)
 
-MONITOR_INTERVAL = 0.5
+MONITOR_INTERVAL = 1.0
 
 
 class RuntimeConflict(Exception):
@@ -42,10 +42,35 @@ def _default_gateway_factory(config_path):
     return Gateway(config_path)
 
 
-def _default_demo_factory(config, can_transport):
-    from .demo import DemoEnvironment
+def reject_virtual_can(config):
+    """Refuse vcan or any virtual CAN interface in the main configuration."""
 
-    return DemoEnvironment(config, can_transport)
+    for name, settings in config.get("connections", {}).items():
+        if settings.get("protocol") != "can":
+            continue
+
+        interface = settings.get("interface") or ""
+
+        if str(interface).startswith("vcan"):
+            raise ValueError(
+                f"Connection '{name}' uses virtual CAN interface "
+                f"{interface!r}; vcan is not permitted. Configure a real "
+                "SocketCAN interface such as can0."
+            )
+
+
+def config_metadata(path):
+    path = Path(path).resolve()
+    data = path.read_bytes()
+    stat = path.stat()
+
+    return {
+        "path": str(path),
+        "name": path.name,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "size": stat.st_size,
+        "mtime": utc_timestamp(stat.st_mtime),
+    }
 
 
 def _no_can_info():
@@ -53,58 +78,72 @@ def _no_can_info():
         "mode": "none",
         "channel": "",
         "label": "CAN not configured",
-        "simulated": True,
+        "simulated": False,
         "physical": False,
-        "socketcan_tested": False,
-        "verified": False,
+        "end_to_end_verified": False,
         "note": "No CAN connection in this configuration.",
     }
 
 
+def _no_modbus_info():
+    return {
+        "mode": "none",
+        "port": "",
+        "label": "Modbus not configured",
+        "simulated": False,
+        "physical": False,
+        "note": "No Modbus RTU connection in this configuration.",
+    }
+
+
+def _no_bacnet_info():
+    return {
+        "mode": "none",
+        "address": "",
+        "label": "BACnet not configured",
+        "simulated": False,
+        "physical": False,
+        "note": "No BACnet/IP connection in this configuration.",
+    }
+
+
+def _transport_for_connection(settings):
+    protocol = settings.get("protocol")
+
+    if protocol == "modbus_rtu":
+        return modbus_info(settings.get("port"))
+
+    if protocol == "bacnet_ip":
+        return bacnet_info(settings.get("local_address"))
+
+    if protocol == "can":
+        return can_info(settings.get("interface"))
+
+    return {}
+
+
 def _live_transport_info(config):
-    modbus_port = None
-    bacnet_address = None
-    can_interface = None
+    modbus = None
+    bacnet = None
+    can = None
 
-    for connection in config.get("connections", {}).values():
-        protocol = connection.get("protocol")
+    for settings in config.get("connections", {}).values():
+        protocol = settings.get("protocol")
 
-        if protocol == "modbus_rtu" and modbus_port is None:
-            modbus_port = connection.get("port")
+        if protocol == "modbus_rtu" and modbus is None:
+            modbus = modbus_info(settings.get("port"))
 
-        if protocol == "bacnet_ip" and bacnet_address is None:
-            bacnet_address = connection.get("local_address")
+        if protocol == "bacnet_ip" and bacnet is None:
+            bacnet = bacnet_info(settings.get("local_address"))
 
-        if protocol == "can" and can_interface is None:
-            can_interface = connection.get("interface")
+        if protocol == "can" and can is None:
+            can = can_info(settings.get("interface"))
 
     return {
         "mode": "live",
-        "modbus": (
-            modbus_info(False, modbus_port)
-            if modbus_port
-            else {
-                "label": "Modbus not configured",
-                "simulated": False,
-                "physical": False,
-                "port": "",
-            }
-        ),
-        "bacnet": (
-            bacnet_info(False, bacnet_address)
-            if bacnet_address
-            else {
-                "label": "BACnet not configured",
-                "simulated": False,
-                "physical": False,
-                "address": "",
-            }
-        ),
-        "can": (
-            can_info("socketcan", can_interface)
-            if can_interface
-            else _no_can_info()
-        ),
+        "modbus": modbus or _no_modbus_info(),
+        "bacnet": bacnet or _no_bacnet_info(),
+        "can": can or _no_can_info(),
     }
 
 
@@ -112,71 +151,57 @@ class GatewayRuntime:
     def __init__(
         self,
         *,
-        mode="demo",
-        config_path=None,
-        can_transport="auto",
-        can_interface="vcan0",
-        demo_factory=None,
+        config_path,
         gateway_factory=None,
     ):
-        if mode not in ("demo", "live"):
-            raise ValueError("mode must be demo or live")
+        if not config_path:
+            raise ValueError(
+                "An explicit gateway configuration path is required"
+            )
 
-        self.mode = mode
-        self._config_path = config_path
+        path = Path(config_path).expanduser().resolve()
+
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"Gateway configuration does not exist: {path}"
+            )
+
+        from config_validator import load_and_validate_config
+
+        self._config_path = str(path)
+        self._config_meta = config_metadata(path)
+        self._config = load_and_validate_config(self._config_path)
+        reject_virtual_can(self._config)
+
+        self.mode = "live"
         self._gateway_factory = gateway_factory or _default_gateway_factory
-        self._demo_factory = demo_factory or _default_demo_factory
 
-        if mode == "demo":
-            self._can_transport = detect_can_transport(
-                can_transport,
-                can_interface,
-            )
-            from .demo import build_demo_config, demo_transport_info
-
-            self._config = build_demo_config(
-                self._can_transport["channel"]
-            )
-            self._transport = demo_transport_info(self._can_transport)
-            definitions = build_route_definitions(
-                self._config,
-                DEMO_ROUTE_ORDER,
-                demo=True,
-            )
-        else:
-            from config_validator import load_and_validate_config
-
-            path = config_path or "config/gateway.yaml"
-            self._config = load_and_validate_config(path)
-            self._config_path = path
-            self._can_transport = None
-            self._transport = _live_transport_info(self._config)
-            definitions = build_route_definitions(
-                self._config,
-                demo=False,
-            )
+        self._transport = _live_transport_info(self._config)
+        definitions = build_route_definitions(self._config)
 
         self.store = SnapshotStore(
             self._config,
             definitions,
-            mode=mode,
             transport=self._transport,
+            config_meta=self._config_meta,
         )
 
         self._lock = threading.RLock()
         self._gateway = None
-        self._demo = None
         self._busy = False
         self._state = "stopped"
         self._error = None
+        self._warning = None
         self._started_at = None
         self._started_at_epoch = None
+
+        self._connection_errors = {}
 
         self._monitor_stop = threading.Event()
         self._monitor_thread = None
 
         self._log_handler = install_log_capture(
-            self.store.on_parsed,
+            self._on_parsed,
             route_names=self.store.route_names,
         )
 
@@ -194,58 +219,45 @@ class GatewayRuntime:
             self._busy = True
             self._state = "starting"
             self._error = None
+            self._warning = None
             self.store.set_gateway_state("starting")
             self.store.add_service_event(
                 "info",
-                f"Starting Gateway ({self.mode} mode)",
+                f"Starting Gateway from {self._config_meta['name']}",
             )
 
-        demo = None
         gateway = None
 
         try:
-            if self.mode == "demo":
-                demo = self._demo_factory(
-                    self._config,
-                    self._can_transport,
-                )
-                config_path = demo.start()
-            else:
-                config_path = self._config_path
-
-            gateway = self._gateway_factory(config_path)
-
-            if demo is not None:
-                demo.configure_gateway(gateway)
+            gateway = self._gateway_factory(self._config_path)
 
             started = gateway.engine.start()
 
             if not started:
                 raise RuntimeError(
-                    "Gateway did not start any route workers"
+                    "Gateway did not start any route workers. Check the "
+                    "configured connections and physical devices."
                 )
 
             missing = self._missing_connections(gateway)
+            warning = None
 
             if missing:
-                raise RuntimeError(
+                warning = (
                     "Connections not established: " + ", ".join(missing)
                 )
-
-            if demo is not None:
-                demo.after_engine_start()
 
             started_at = utc_timestamp()
             started_at_epoch = time.time()
 
             with self._lock:
                 self._gateway = gateway
-                self._demo = demo
                 self._state = "running"
                 self._started_at = started_at
                 self._started_at_epoch = started_at_epoch
                 self._busy = False
                 self._error = None
+                self._warning = warning
 
             workers = len(gateway.engine.threads)
             self.store.set_gateway_state(
@@ -253,12 +265,22 @@ class GatewayRuntime:
                 started_at=started_at,
                 started_at_epoch=started_at_epoch,
                 workers=workers,
+                warning=warning,
             )
             self.store.set_connections(self._connections(gateway))
+            self.store.set_transport(self._transport_top())
+
             self.store.add_service_event(
                 "success",
                 f"Gateway running with {workers} route workers",
             )
+
+            if warning:
+                self.store.add_service_event(
+                    "warning",
+                    warning,
+                    category="connection",
+                )
 
             self._start_monitor()
             return self.snapshot()
@@ -272,18 +294,12 @@ class GatewayRuntime:
                 except Exception:
                     logger.exception("Error stopping partially started Gateway")
 
-            if demo is not None:
-                try:
-                    demo.stop()
-                except Exception:
-                    logger.exception("Error stopping partially started demo")
-
             with self._lock:
                 self._gateway = None
-                self._demo = None
                 self._busy = False
                 self._state = "error"
                 self._error = str(exc)
+                self._warning = None
                 self._started_at = None
                 self._started_at_epoch = None
 
@@ -311,9 +327,7 @@ class GatewayRuntime:
             self.store.add_service_event("info", "Stopping Gateway")
 
             gateway = self._gateway
-            demo = self._demo
             self._gateway = None
-            self._demo = None
 
         try:
             self._stop_monitor()
@@ -321,13 +335,11 @@ class GatewayRuntime:
             if gateway is not None:
                 gateway.stop()
 
-            if demo is not None:
-                demo.stop()
-
             with self._lock:
                 self._state = "stopped"
                 self._busy = False
                 self._error = None
+                self._warning = None
                 self._started_at = None
                 self._started_at_epoch = None
 
@@ -343,6 +355,7 @@ class GatewayRuntime:
                 self._state = "error"
                 self._busy = False
                 self._error = str(exc)
+                self._warning = None
                 self._started_at = None
                 self._started_at_epoch = None
 
@@ -372,6 +385,7 @@ class GatewayRuntime:
 
         if gateway is not None:
             self.store.set_connections(self._connections(gateway))
+            self.store.set_transport(self._transport_top())
 
         return self.store.snapshot(events_limit)
 
@@ -385,7 +399,6 @@ class GatewayRuntime:
 
         with self._lock:
             gateway = self._gateway
-            demo = self._demo
             state = self._state
 
         if gateway is None or state != "running":
@@ -407,7 +420,7 @@ class GatewayRuntime:
 
         if control is None:
             raise ValueError(
-                f"{definition['name']} has no writable source on {side}"
+                f"{definition['name']} has no writable endpoint on {side}"
             )
 
         minimum = control.get("min")
@@ -425,10 +438,7 @@ class GatewayRuntime:
 
         endpoint = definition[side]["endpoint"]
 
-        if demo is not None:
-            demo.inject(definition, side, value)
-        else:
-            self._inject_live(gateway, control["kind"], endpoint, value)
+        self._inject_live(gateway, control["kind"], endpoint, value)
 
         self.store.add_service_event(
             "info",
@@ -473,14 +483,10 @@ class GatewayRuntime:
     def _connections(self, gateway):
         connections = []
 
-        for protocol in PROTOCOL_ORDER:
-            transport_key = {
-                "bacnet_ip": "bacnet",
-                "modbus_rtu": "modbus",
-                "can": "can",
-            }[protocol]
-            transport = self._transport.get(transport_key, {})
+        with self._lock:
+            errors = dict(self._connection_errors)
 
+        for protocol in PROTOCOL_ORDER:
             for name, settings in self._config.get("connections", {}).items():
                 if settings.get("protocol") != protocol:
                     continue
@@ -497,6 +503,25 @@ class GatewayRuntime:
                     except Exception:
                         connected = False
 
+                if protocol == "modbus_rtu":
+                    state_text = (
+                        "serial port open"
+                        if connected
+                        else "serial port unavailable"
+                    )
+                elif protocol == "can":
+                    state_text = (
+                        "SocketCAN socket open"
+                        if connected
+                        else "SocketCAN socket unavailable"
+                    )
+                else:
+                    state_text = (
+                        "local BACnet stack initialized"
+                        if connected
+                        else "BACnet stack not initialized"
+                    )
+
                 connections.append(
                     {
                         "name": name,
@@ -507,11 +532,38 @@ class GatewayRuntime:
                             "can": "CAN",
                         }[protocol],
                         "connected": connected,
-                        "transport": transport,
+                        "state_text": state_text,
+                        "error": errors.get(name),
+                        "transport": _transport_for_connection(settings),
                     }
                 )
 
         return connections
+
+    def _transport_top(self):
+        transport = {
+            "mode": "live",
+            "modbus": None,
+            "bacnet": None,
+            "can": None,
+        }
+
+        for settings in self._config.get("connections", {}).values():
+            protocol = settings.get("protocol")
+
+            if protocol == "modbus_rtu" and transport["modbus"] is None:
+                transport["modbus"] = modbus_info(settings.get("port"))
+
+            if protocol == "bacnet_ip" and transport["bacnet"] is None:
+                transport["bacnet"] = bacnet_info(settings.get("local_address"))
+
+            if protocol == "can" and transport["can"] is None:
+                transport["can"] = can_info(settings.get("interface"))
+
+        transport["modbus"] = transport["modbus"] or _no_modbus_info()
+        transport["bacnet"] = transport["bacnet"] or _no_bacnet_info()
+        transport["can"] = transport["can"] or _no_can_info()
+        return transport
 
     def _inject_live(self, gateway, kind, endpoint, value):
         if kind == "modbus_write":
@@ -527,8 +579,35 @@ class GatewayRuntime:
             return
 
         raise ValueError(
-            f"Source control {kind} is not available in live mode"
+            f"Control {kind} is not supported"
         )
+
+    # ------------------------------------------------------------------
+    # Log-derived connection errors
+    # ------------------------------------------------------------------
+
+    def _on_parsed(self, parsed):
+        name = parsed.get("connection")
+        kind = parsed.get("kind")
+
+        if name:
+            if kind == "connected":
+                with self._lock:
+                    self._connection_errors.pop(name, None)
+            elif kind in (
+                "connection_failed",
+                "connection_error",
+                "can_receiver_failed",
+            ):
+                detail = (
+                    parsed.get("detail")
+                    or parsed.get("message")
+                    or "connection failed"
+                )
+                with self._lock:
+                    self._connection_errors[name] = str(detail)
+
+        self.store.on_parsed(parsed)
 
     # ------------------------------------------------------------------
     # Background monitor
@@ -555,19 +634,18 @@ class GatewayRuntime:
         while not self._monitor_stop.is_set():
             with self._lock:
                 gateway = self._gateway
-                demo = self._demo
 
             if gateway is None:
                 break
 
             try:
-                self._monitor_once(gateway, demo)
+                self._monitor_once(gateway)
             except Exception:
                 logger.exception("HMI monitor iteration failed")
 
             self._monitor_stop.wait(MONITOR_INTERVAL)
 
-    def _monitor_once(self, gateway, demo):
+    def _monitor_once(self, gateway):
         engine = gateway.engine
 
         with engine.state_lock:
@@ -589,18 +667,11 @@ class GatewayRuntime:
 
             for side in sides:
                 try:
-                    if demo is not None:
-                        readback = demo.readback(
-                            definition,
-                            side,
-                            gateway,
-                        )
-                    else:
-                        readback = self._live_readback(
-                            definition,
-                            side,
-                            gateway,
-                        )
+                    readback = self._live_readback(
+                        definition,
+                        side,
+                        gateway,
+                    )
 
                 except Exception as exc:  # noqa: BLE001 - report honestly
                     self.store.note_readback(
@@ -637,6 +708,7 @@ class GatewayRuntime:
                 )
 
         self.store.set_connections(self._connections(gateway))
+        self.store.set_transport(self._transport_top())
 
     def _live_readback(self, definition, side, gateway):
         """Live readback is a production read, not an independent check."""
@@ -667,10 +739,11 @@ class GatewayRuntime:
         return {
             "value": None,
             "timestamp": utc_timestamp(),
-            "source": "independent CAN readback not configured",
+            "source": "independent CAN readback unavailable",
             "independent_raw": None,
             "independent": False,
             "error": (
-                "Independent CAN readback is unavailable in live mode"
+                "Independent CAN readback is unavailable; the HMI does not "
+                "claim destination verification"
             ),
         }

@@ -119,6 +119,30 @@ QString verificationText(const QJsonObject &route)
             text += QStringLiteral(" via %1.").arg(source);
     }
 
+    const int attempts = route.value(QStringLiteral("attempts")).toInt();
+    if (attempts > 0) {
+        const int successes =
+            route.value(QStringLiteral("successes")).toInt();
+        const int failures = route.value(QStringLiteral("failures")).toInt();
+        text += QStringLiteral(" Attempts %1 (ok %2, failed %3).")
+                    .arg(attempts)
+                    .arg(successes)
+                    .arg(failures);
+
+        const QJsonObject attempted =
+            route.value(QStringLiteral("attempted")).toObject();
+        const QString stamp =
+            attempted.value(QStringLiteral("timestamp")).toString();
+        if (!stamp.isEmpty()) {
+            const bool ok =
+                attempted.value(QStringLiteral("success")).toBool();
+            text += QStringLiteral(" Last attempt %1: %2.")
+                        .arg(Format::clock(stamp),
+                             ok ? QStringLiteral("write ok")
+                                : QStringLiteral("write failed"));
+        }
+    }
+
     const QString lastError = route.value(QStringLiteral("last_error")).toString();
     if (!lastError.isEmpty())
         text += QStringLiteral(" Error: %1").arg(lastError);
@@ -185,27 +209,26 @@ QString transportShort(const QJsonObject &snapshot, const QString &key)
     const QJsonObject item = transport.value(key).toObject();
 
     if (key == QStringLiteral("can")) {
-        const QString mode = item.value(QStringLiteral("mode")).toString();
         const QString channel = item.value(QStringLiteral("channel")).toString();
-
-        if (mode == QStringLiteral("socketcan")) {
-            if (channel.startsWith(QStringLiteral("vcan")))
-                return QStringLiteral("SocketCAN/%1").arg(channel);
-            return QStringLiteral("Physical CAN");
-        }
-        if (mode == QStringLiteral("virtual"))
-            return QStringLiteral("python-can virtual");
+        if (!channel.isEmpty())
+            return QStringLiteral("SocketCAN/%1").arg(channel);
         return QStringLiteral("CAN not configured");
     }
 
-    const bool simulated = item.value(QStringLiteral("simulated")).toBool();
+    if (key == QStringLiteral("modbus")) {
+        const QString port = item.value(QStringLiteral("port")).toString();
+        if (!port.isEmpty())
+            return port;
+        return QStringLiteral("Modbus not configured");
+    }
 
-    if (key == QStringLiteral("modbus"))
-        return simulated ? QStringLiteral("Simulated PTY")
-                         : QStringLiteral("Serial transport");
-    if (key == QStringLiteral("bacnet"))
-        return simulated ? QStringLiteral("Simulated loopback")
-                         : QStringLiteral("Live network");
+    if (key == QStringLiteral("bacnet")) {
+        const QString address =
+            item.value(QStringLiteral("address")).toString();
+        if (!address.isEmpty())
+            return address;
+        return QStringLiteral("BACnet not configured");
+    }
 
     return QString();
 }

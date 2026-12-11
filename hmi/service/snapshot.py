@@ -104,17 +104,26 @@ def _newer(first, second):
 
 
 class SnapshotStore:
-    def __init__(self, config, definitions, mode, transport, event_log=None):
+    def __init__(
+        self,
+        config,
+        definitions,
+        transport,
+        config_meta=None,
+        event_log=None,
+    ):
         self.config = config
         self.definitions = definitions
         self.by_id = route_lookup(definitions)
-        self.mode = mode
+        self.mode = "live"
         self.transport = transport
+        self.config_meta = config_meta or {}
         self.event_log = event_log or EventLog()
 
         self._lock = threading.RLock()
         self._state = "stopped"
         self._error = None
+        self._warning = None
         self._started_at = None
         self._started_at_epoch = None
         self._workers = 0
@@ -175,11 +184,13 @@ class SnapshotStore:
         started_at=None,
         started_at_epoch=None,
         workers=0,
+        warning=None,
     ):
         with self._lock:
             self._state = state
             self._error = error
             self._workers = workers
+            self._warning = warning
 
             if state == "running":
                 self._started_at = started_at
@@ -525,9 +536,9 @@ class SnapshotStore:
             readback_view["status"] = verification
 
         last_error = None
-        if last_failure is not None:
+        if last_failure is not None and last_failure.get("error"):
             last_error = last_failure.get("error")
-        if readback is not None and readback.get("error"):
+        elif readback is not None and readback.get("error"):
             last_error = readback["error"]
 
         # The engine only records the side it reads.  For a one-way route the
@@ -622,12 +633,14 @@ class SnapshotStore:
         with self._lock:
             state = self._state
             error = self._error
+            warning = self._warning
             started_at = self._started_at
             started_at_epoch = self._started_at_epoch
             workers = self._workers
             transfers = self._transfers
             connections = deepcopy(self._connections)
             transport = deepcopy(self.transport)
+            config_meta = deepcopy(self.config_meta)
             routes = [
                 self._route_view(definition, self.route_states[definition["id"]])
                 for definition in self.definitions
@@ -644,9 +657,11 @@ class SnapshotStore:
                 "time": utc_timestamp(),
                 "mode": self.mode,
             },
+            "config": config_meta,
             "gateway": {
                 "state": state,
                 "error": error,
+                "warning": warning,
                 "started_at": started_at,
                 "uptime_s": uptime,
                 "workers": workers,

@@ -1,314 +1,328 @@
 # Gateway HMI
 
-A small touch HMI for the Gateway PoC, built as a native Qt 6 Widgets
-application with a local Python service. The service owns the existing
-production `Gateway`; the Qt app is only an HTTP/JSON client.
+A native Qt 6 Widgets touch HMI for the Gateway PoC. The Qt app is a thin
+HTTP/JSON client; all routing, conversion, protocol handling and verification
+semantics stay in the existing Python Gateway runtime.
 
-The intended target is the STM32MP135F-DK (480 × 272 capacitive touchscreen)
-running OpenSTLinux with Weston. The same C++ UI is used on the development PC
-and, when the toolchain is available, on the board.
-
-## Architecture
-
-```text
-Qt 6 Widgets app (C++)
+```
+Qt 6 Widgets app (C++17)
         │  HTTP/JSON on 127.0.0.1:8765, ~2 Hz snapshots
         ▼
 HMI service (Python, stdlib http.server)
-        │  owns exactly one Gateway instance
+        │  owns exactly one real Gateway instance
         ▼
-Production Gateway / RouteEngine / protocol adapters
+Production Gateway / RouteEngine / adapters
         │
-        ├── Modbus RTU  (socat PTYs + controlled slave in demo)
-        ├── CAN         (SocketCAN/vcan0, or python-can virtual fallback)
-        └── BACnet/IP   (loopback simulator + independent client in demo)
+        ├── Modbus RTU  (config/gateway.yaml)
+        ├── CAN         (config/gateway.yaml, real SocketCAN)
+        └── BACnet/IP   (config/gateway.yaml)
 ```
 
-The HMI never reads or writes protocol endpoints directly. It cannot create a
-second Gateway while the service already has one running, and the service does
-not reimplement routing, conversions, encoding or decoding.
+The HMI cannot start a second Gateway while the service owns one, and the
+service does not reimplement routing, conversion, encoding or decoding.
 
-## Quick start on the development PC
+## Single authoritative configuration
 
-Requirements used by the verified development setup:
+`config/gateway.yaml` is the **only** configuration used by the Gateway and by
+this HMI. `hmi/app.sh` passes that path explicitly to the HMI service, and the
+service passes the same path to the production `Gateway` class. There is no
+configuration discovery, no fallback file and no generated configuration.
 
-* Linux x86_64, Python 3 with the project's `requirements.txt` installed
-* Qt 6 Widgets + Network development packages
+The active config filename is shown in the navigation bar of the HMI
+(`cfg: gateway.yaml`) and exposed by the API as `snapshot.config`.
+
+See [`config/README.md`](../config/README.md) for the status of the other YAML
+files. They are **DEPRECATED** for production and are never loaded by this HMI.
+
+## No simulation
+
+The HMI service is live-only. It has:
+
+* no demo mode,
+* no controlled Modbus/BACnet simulators,
+* no CAN peer simulator,
+* no `vcan0` or `python-can` virtual transport,
+* no fabricated values, events or readback results.
+
+`hmi/service/runtime.py` rejects a configuration whose CAN interface starts
+with `vcan`. If a configured device is missing, the UI shows the real
+connection state and error; it never marks a route successful or verified.
+
+## What the HMI displays
+
+* **Gateway overview**: state (stopped/starting/running/stopping/error), active
+  config filename, worker count, real error/warning, Modbus/CAN/BACnet
+  connection state, and start/stop controls.
+* **Routes** from the active config: route id, source and destination protocol
+  and point, direction, last observed source value, and forwarding state.
+* **Route detail**: source value with timestamp and origin (engine observation
+  or readback), datatype/scale/offset, last attempt, last write result, last
+  error, and any available readback.
+* **Recent events**: only records emitted by the real RouteEngine and adapters.
+
+The UI distinguishes:
+
+| State | Meaning |
+| --- | --- |
+| `OBSERVED` | A source value was read; nothing was forwarded. |
+| `UNVERIFIED` | The engine reported a forward, but no independent readback confirms it. |
+| `PENDING` | A forward happened; the readback is older than the forward. |
+| `VERIFIED` | An independent destination readback matches the forwarded value. |
+| `MISMATCH` | The readback differs from the forwarded value. |
+| `FAILED` | The latest write failed. |
+
+Live readbacks performed by the production adapters are marked
+`not independent`, so a live route normally shows `UNVERIFIED` with
+`Readback unavailable`/verification-unavailable text. Only an independent
+observer can produce `VERIFIED`. The HMI never upgrades a production read to a
+verification.
+
+## Development-PC build
+
+Requirements:
+
+* Linux x86_64 with Python 3 and the project `requirements.txt`
+* Qt 6 Widgets + Network development packages (`qt6-base-dev` on Debian/Ubuntu)
 * CMake, Ninja, a C++17 compiler
-* `socat` for the Modbus PTY pair
-* Optional: a SocketCAN `vcan0` interface (`sudo modprobe vcan`,
-  `sudo ip link add dev vcan0 type vcan`, `sudo ip link set up vcan0`)
 
-If SocketCAN is unavailable, the service falls back to `python-can virtual`
-and says so in the UI and service log.
+The HMI is built from source by `app.sh` when the binary is missing or older
+than the Qt sources:
 
 ```bash
-./hmi/run_dev.sh
+cd hmi
+./app.sh
 ```
 
-The script:
-
-1. builds the Qt app when the binary is missing or sources are newer,
-2. starts `python -m hmi.service.server --autostart`,
-3. waits for `/api/snapshot` to report a running gateway,
-4. launches the Qt app, and
-5. stops the service when the app exits.
+`app.sh` resolves the project root, validates `config/gateway.yaml`, refuses to
+start a second Gateway, starts the HMI service, waits for the API, launches the
+Qt app and stops the service it started when the app exits.
 
 Useful overrides:
 
 ```bash
-CAN_TRANSPORT=socketcan CAN_INTERFACE=vcan0 ./hmi/run_dev.sh
-CAN_TRANSPORT=virtual ./hmi/run_dev.sh
-HMI_PORT=8877 QT_SCALE_FACTOR=1 ./hmi/run_dev.sh
-./hmi/run_dev.sh --fullscreen
-./hmi/run_dev.sh --page route --route r5_bidirectional_modbus_can
+GATEWAY_CONFIG=/abs/path/config/gateway.yaml ./app.sh
+HMI_PORT=8766 ./app.sh
+HMI_SKIP_BUILD=1 ./app.sh
+./app.sh --fullscreen
+./app.sh --page route --route motor_speed
 ```
 
-The Qt app supports `--api URL`, `--fullscreen`, `--page overview|events|route`,
-`--route ID`, plus development-only `--screenshot FILE` and
-`--screenshot-delay MS`.
-
-The service log is written to `logs/hmi-service.log`.
-
-## What the demo does
-
-The demo builds the six approved routes from `hmi/service/demo.py`:
-
-| Route | Direction | Demo source control |
-| --- | --- | --- |
-| R1 | BACnet/IP → Modbus RTU | Simulated BACnet AI1 |
-| R6 | Modbus RTU → BACnet/IP | Modbus HR2 |
-| R2 | Modbus RTU → CAN | Modbus HR1 |
-| R5 | Modbus ↔ CAN (bidirectional) | Modbus HR5 and CAN 0x200 |
-| R3 | CAN → BACnet/IP | CAN 0x102 |
-| R7 | BACnet/IP → CAN | Simulated BACnet AI2 |
-
-The service reuses the audit harness simulators (`ControlledModbusSlave`,
-`ControlledBACnetSimulator`) and an independent CAN/BACnet peer. Source
-changes go through the real protocol transports:
-
-* BACnet analog-input changes use the simulator sensor setter, then the
-  Gateway reads them over real BACnet/IP.
-* Modbus changes use the production `ModbusAdapter.write()`.
-* CAN changes are emitted by an independent CAN peer using the production
-  encoder.
-* BACnet analog-value changes use the independent BACnet client.
-
-The demo seeds deterministic values and, after the engine starts, performs a
-real R5 Modbus HR5 transfer so the bidirectional route is exercised rather
-than merely displayed.
-
-The HMI only offers controls for real sources. A one-way route's destination
-is not presented as a source control. R5 offers its Modbus source and its CAN
-destination, which is the CAN side of the bidirectional route.
-
-**Important:** the demo uses fixed loopback BACnet ports 47808/47809/47810 and
-the Modbus PTY links in `/tmp/gateway-hmi`. Do not run
-`audit/run_route_demo.sh` at the same time as the HMI demo.
-
-## Verification semantics
-
-The UI distinguishes four different facts:
-
-1. the source value was observed by the real engine,
-2. a forward was attempted,
-3. the destination write completed,
-4. an independent destination readback matched the forwarded value.
-
-A source change or a write attempt never produces `VERIFIED`. The status
-badges are:
-
-| Badge | Meaning |
-| --- | --- |
-| `OBSERVED` | The engine has seen a source value but no forward was recorded. |
-| `PENDING` | A successful forward exists; the latest independent readback is older than it. |
-| `UNVERIFIED` | A successful forward exists but no independent readback is available. |
-| `VERIFIED` | An independent readback newer than the successful forward matches it. |
-| `MISMATCH` | The independent readback does not match the forwarded value. |
-| `FAILED` | The latest write attempt failed. |
-| `IDLE` | Nothing observed yet. |
-
-Demo readbacks are independent:
-
-* Modbus: production `ModbusAdapter.read()` in a separate transaction, plus
-  the controlled slave's raw register bank.
-* BACnet: `IndependentBACnetClient`.
-* CAN: an independent peer bus, decoded with the production
-  `CANAdapter.decode_frame()`.
-
-In live mode the available readbacks use the production adapters, so they are
-real reads but **not independent**. Live routes therefore cannot show
-`VERIFIED` in this service; they show `UNVERIFIED` with the readback source
-stated in the route detail page.
-
-When the engine has not observed the destination side directly (normal for a
-one-way route), the destination box shows the independent readback value and
-labels it `readback` instead of pretending it is an engine observation.
-
-## Transport labels
-
-The UI and service use explicit labels:
-
-| Actual transport | Label shown |
-| --- | --- |
-| SocketCAN on `vcan0` | `SocketCAN/vcan0` / "real vcan integration" |
-| SocketCAN on a real interface | `Physical CAN` / "hardware not independently verified" |
-| `python-can` virtual bus | `python-can virtual` / "fallback; SocketCAN/vcan NOT tested" |
-| Demo Modbus | `Simulated PTY` / "no physical PLC" |
-| Demo BACnet | `Simulated loopback` |
-
-A virtual bus is never presented as physical CAN validation. A real CAN
-interface is not claimed as validated merely because the interface exists.
-
-## Service API
-
-The service binds to `127.0.0.1` by default and serves JSON over HTTP.
-
-```text
-GET  /api/health
-GET  /api/snapshot?events=60
-GET  /api/routes
-POST /api/runtime/start
-POST /api/runtime/stop
-POST /api/source       {"route_id":"r1_bacnet_temp_to_modbus",
-                        "side":"source","value":30.0}
-```
-
-`side` may be `source` or `destination`, but only sides advertised in the
-route's `controls` array are writable. Bounds and step values come from the
-configured datatype/scale.
-
-Service CLI:
-
-```bash
-.venv/bin/python -B -m hmi.service.server --help
-.venv/bin/python -B -m hmi.service.server --mode demo --autostart
-.venv/bin/python -B -m hmi.service.server --mode live --config config/gateway.yaml
-```
-
-Options: `--host`, `--port`, `--mode demo|live`, `--config`, `--can-transport
-auto|socketcan|virtual`, `--can-interface`, `--autostart`, `--log-level`.
-
-## Board deployment (STM32MP135F-DK)
-
-### Verified
-
-On the development PC (x86_64, Python 3.14, Qt 6.12.1) the following are
-verified:
-
-* the six-route demo passes the integration audit with real SocketCAN/vcan0,
-* the HMI service starts, serves snapshots, controls demo sources, and
-  verifies independent readbacks,
-* the Qt Widgets app builds and renders the overview, route detail and events
-  pages at 480 × 272.
-
-### Not yet verified
-
-The STM32MP135F-DK was not connected during development, so none of the
-following is verified:
-
-* the board's Python version and installed modules,
-* Qt 6 Widgets/Wayland runtime availability,
-* Weston output and touchscreen calibration,
-* memory/CPU use on the Cortex-A7,
-* cross-compilation with the OpenSTLinux SDK,
-* physical CAN or real PLC/BACnet device behaviour.
-
-Do not describe these as verified until the probe output and an on-board run
-show evidence.
-
-### Step 1: probe the board (read-only)
-
-Copy the repository to the board and run:
-
-```bash
-./hmi/board_probe.sh 2>&1 | tee /tmp/gateway-hmi-board-probe.txt
-```
-
-The probe installs nothing and changes no services. It records architecture,
-Python, Qt packages, QPA plugins, Weston/Wayland, input devices, CAN
-interfaces, memory and any conflicting Gateway/HMI processes.
-
-### Step 2: install runtime prerequisites (assumed packages)
-
-The exact OpenSTLinux package names depend on the image. Likely needs:
-
-* Python 3 and the modules in `requirements.txt`
-* `socat` for the demo only
-* Qt 6 Widgets, Qt 6 Network, and the Wayland QPA plugin
-* CMake, Ninja and a C++17 compiler (build on target), or the OpenSTLinux SDK
-
-Treat this list as a starting point, not a verified package set.
-
-### Step 3: build and run on the board
-
-Native build on the board:
+Manual build only (development PC):
 
 ```bash
 cmake -S hmi/qt -B hmi/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build hmi/build
+QT_QPA_PLATFORM=offscreen hmi/build/gateway-hmi --help
 ```
 
-Cross-compile from the PC with the OpenSTLinux SDK (paths are SDK-provided and
-unverified here):
+## ARMv7 cross-compile (STM32MP135F-DK)
+
+The board must run a prebuilt ARMv7 binary. **Never compile on the board.**
+This repository was inspected on a development PC with no ARM toolchain, no
+OpenSTLinux SDK and no ARM Qt 6 sysroot, so no ARM binary was produced or
+verified here. The procedure below is therefore **UNVERIFIED** until it is run
+with a real SDK.
+
+Use the OpenSTLinux SDK matching the board image (the SDK provides
+`environment-setup-*` with an ARMv7 toolchain and a Qt 6 sysroot):
 
 ```bash
-source /opt/st/environment-setup-*
-cmake -S hmi/qt -B hmi/build-arm -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_TOOLCHAIN_FILE="$OECORE_NATIVE_SYSROOT/usr/share/cmake/OEToolchainConfig.cmake"
+# 1. On the development PC: enter the cross SDK environment.
+source /opt/st/stm32mp1-<version>/environment-setup-<target>
+
+# 2. Confirm the cross Qt and compiler are active.
+echo "$CC"
+echo "$CXX"
+qmake6 -query QT_VERSION QT_INSTALL_PREFIX QT_INSTALL_PLUGINS
+
+# 3. Configure and build in a separate build tree.
+cmake -S hmi/qt -B hmi/build-arm \
+    -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="$OECORE_NATIVE_SYSROOT/usr/share/cmake/OEToolchainConfig.cmake"
+
 cmake --build hmi/build-arm
+
+# 4. Verify the architecture and dynamic dependencies.
+file hmi/build-arm/gateway-hmi          # must be ARM 32-bit
+arm-<vendor>-linux-gnueabi-readelf -d hmi/build-arm/gateway-hmi | grep NEEDED
 ```
 
-Then run the service and app on the board:
+If the SDK does not ship `OEToolchainConfig.cmake`, point CMake at the cross
+`qt6-config`/`Qt6Config.cmake` via `CMAKE_PREFIX_PATH` and supply a toolchain
+file that sets `CMAKE_SYSTEM_NAME=Linux`, `CMAKE_SYSTEM_PROCESSOR=arm`, the
+cross `CMAKE_C_COMPILER`/`CMAKE_CXX_COMPILER`, and `CMAKE_SYSROOT`.
+
+The runtime package needs at least:
+
+* `libQt6Core.so.6`, `libQt6Gui.so.6`, `libQt6Widgets.so.6`, `libQt6Network.so.6`
+* Qt platform plugin `libqlinuxfb.so`
+* Qt generic input plugin `libqevdevtouchplugin.so` (or the board's tslib
+  touch plugin)
+* a font usable by Qt (the app requests `DejaVu Sans`; if absent Qt falls back)
+
+Copy the binary and required libraries/plugins into a deployment directory,
+for example `/opt/gateway/`, keeping the Qt plugin directory layout:
 
 ```bash
-CAN_TRANSPORT=socketcan CAN_INTERFACE=can0 ./hmi/run_dev.sh
-# or start them separately:
-.venv/bin/python -B -m hmi.service.server --mode demo --autostart \
-  --can-transport socketcan --can-interface can0
-QT_QPA_PLATFORM=wayland hmi/build/gateway-hmi --fullscreen \
-  --api http://127.0.0.1:8765
+scp hmi/build-arm/gateway-hmi root@<board>:/opt/gateway/hmi/
 ```
 
-For a one-command target launch, make sure the app binary and Python service
-are both available and set `QT_SCALE_FACTOR=1` (the UI is already sized for
-480 × 272).
-
-### Step 4: record evidence
-
-Keep the probe output and note which claims the run actually demonstrates.
-A line such as "Qt6Core found" proves the package exists, not that the app
-renders or that the touchscreen works.
-
-## Limitations
-
-* The service cannot attach to an already-running external `gateway.py`
-  process without modifying protected production code. It must own the
-  configured buses itself. Do not run `gateway.py` and the service against the
-  same buses simultaneously.
-* The demo cannot run concurrently with `audit/run_route_demo.sh` because both
-  use the same fixed BACnet loopback ports.
-* Live-mode readbacks are production reads and are not independent, so live
-  routes cannot display `VERIFIED`.
-* Physical CAN, physical Modbus and real BACnet device behaviour are not
-  claimed as validated.
-* Target compatibility and touchscreen behaviour remain unverified until the
-  board is available.
-
-## Tests
+Check dependencies on the board without installing anything:
 
 ```bash
-# HMI service unit tests
-.venv/bin/python -m unittest tests.test_hmi_service -v
-
-# Existing project test suite
-.venv/bin/python -m unittest discover -s tests -v
-
-# Canonical six-route audit demo (independent of the HMI)
-cd audit && ./run_route_demo.sh
+ldd /opt/gateway/hmi/gateway-hmi | grep 'not found'
 ```
 
-The HMI tests cover event parsing, snapshot verification rules, transport
-labels, route/control metadata, and single-Gateway lifecycle/conflict
-behaviour with fake factories.
+## Board launch
+
+The exact one-command entry point on the board, assuming the project (or the
+deployed subset) is at `/opt/gateway`:
+
+```bash
+cd /opt/gateway/hmi && ./app.sh
+```
+
+`app.sh` detects `armv7l`/`aarch64`, refuses to compile on the board, requires
+an existing binary, selects `linuxfb` when `/dev/fb0` exists, and passes the
+explicit config path.
+
+Framebuffer environment used by `app.sh` on the board:
+
+```bash
+export QT_QPA_PLATFORM="linuxfb:fb=/dev/fb0"
+export QT_QPA_GENERIC_PLUGINS="evdevtouch:/dev/input/event0"
+```
+
+Set these explicitly if needed:
+
+```bash
+QT_QPA_PLATFORM="linuxfb:fb=/dev/fb0" \
+HMI_TOUCH_DEVICE=/dev/input/event0 \
+./app.sh
+```
+
+If the board runs Weston and you prefer Wayland, set
+`QT_QPA_PLATFORM=wayland` instead. Do not run the HMI on the framebuffer and on
+Weston at the same time.
+
+### Touchscreen verification procedure (UNVERIFIED here)
+
+Run these on the board and record the output:
+
+1. **Display and framebuffer**
+   ```bash
+   cat /sys/class/graphics/fb0/virtual_size
+   cat /sys/class/graphics/fb0/bits_per_pixel
+   ls -l /dev/fb0
+   ```
+   Expect 480×272 and a usable framebuffer.
+2. **Touch device**
+   ```bash
+   ls -l /dev/input/event*
+   cat /proc/bus/input/devices
+   ```
+   Identify the touch controller's `eventN`.
+3. **Qt runtime**
+   ```bash
+   qmake6 -query QT_VERSION
+   find /usr/lib -name 'libqlinuxfb.so'
+   find /usr/lib -name '*evdevtouch*' -o -name '*tslib*'
+   ```
+4. **Launch and interact**
+   ```bash
+   cd /opt/gateway/hmi && HMI_TOUCH_DEVICE=/dev/input/event0 ./app.sh
+   ```
+   Confirm taps select routes, the back/Events controls work, the start/stop
+   buttons respond, and the displayed config filename is `gateway.yaml`.
+5. **Event device sanity**
+   ```bash
+   evtest /dev/input/event0
+   ```
+   (Only if `evtest` is already installed; do not install packages.)
+
+## Hardware probe scripts
+
+Read-only diagnostics are provided. They install nothing and change no
+configuration:
+
+```bash
+./hmi/board_probe.sh      | tee /tmp/gateway-board-probe.txt
+./hmi/protocol_probe.sh   | tee /tmp/gateway-protocol-probe.txt
+```
+
+`board_probe.sh` reports CPU/memory, framebuffer, Qt runtime/plugins, Python
+packages and service state. `protocol_probe.sh` reports CAN interfaces,
+Modbus serial ports and BACnet/IP UDP listeners.
+
+### Probe status in this environment
+
+The probe scripts have **not** been run on the target board from this
+environment, and no board was reachable. Paste the two outputs above into this
+section when the board is available. Until then, all physical-device and
+touchscreen claims are **UNVERIFIED**.
+
+## Testing
+
+Software tests (run on the development PC):
+
+```bash
+.venv/bin/python -B -m unittest tests.test_hmi_service -v
+```
+
+They cover configuration loading, route metadata from `config/gateway.yaml`,
+truthful snapshot/verification states, event parsing, transport descriptions,
+the live-only runtime lifecycle and rejection of `vcan` configurations.
+
+Qt build test:
+
+```bash
+cmake --build hmi/build
+```
+
+End-to-end smoke test without a display:
+
+```bash
+QT_QPA_PLATFORM=offscreen HMI_SKIP_BUILD=1 \
+  ./hmi/app.sh --screenshot /tmp/gateway-hmi.png --screenshot-delay 1500
+```
+
+### Verified vs unverified
+
+Verified in this environment:
+
+* `config/gateway.yaml` validates and is passed explicitly end to end.
+* The HMI service starts live-only, owns one Gateway runtime and refuses a
+  `vcan` configuration.
+* Snapshot/verification semantics never mark a source observation or a
+  non-independent read as `VERIFIED`.
+* Qt 6 Widgets app builds and launches offscreen; the API returns the active
+  config filename.
+* The Python unit tests above pass.
+
+Unverified (requires the physical board and devices):
+
+* ARMv7 cross-compile and the resulting binary.
+* `linuxfb` rendering at 480×272 on the DK.
+* Touch input via `evdevtouch`/`tslib`.
+* Real Modbus RTU, CAN and BACnet/IP communication.
+* End-to-end forwarding and independent destination verification.
+
+A CAN interface that is `UP`/`ERROR-ACTIVE` at 500 kbit/s proves only the
+interface state, never end-to-end communication with a peer.
+
+## API
+
+The service binds to loopback by default:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/health` | Service health |
+| GET | `/api/snapshot?events=60` | Full state, config metadata, routes, events |
+| GET | `/api/routes` | Route definitions from the active config |
+| POST | `/api/runtime/start` | Start the owned Gateway runtime |
+| POST | `/api/runtime/stop` | Stop the owned Gateway runtime |
+| POST | `/api/source` | Write a value through a configured real endpoint |
+
+Do not run a standalone `gateway.py` against the same buses while the HMI
+service owns the runtime. `app.sh` refuses to start when it detects one.

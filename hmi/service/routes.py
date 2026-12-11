@@ -3,6 +3,9 @@
 This module never performs routing or conversion.  It only describes the
 configured endpoints so the HMI can display them next to values produced by
 the real RouteEngine and adapters.
+
+There is no built-in route list: every route and endpoint comes from the
+validated configuration that the service loaded.
 """
 
 from __future__ import annotations
@@ -10,33 +13,6 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .transport import PROTOCOL_LABELS
-
-DEMO_ROUTE_ORDER = [
-    "r1_bacnet_temp_to_modbus",
-    "r6_modbus_to_bacnet",
-    "r2_modbus_pressure_to_can",
-    "r5_bidirectional_modbus_can",
-    "r3_can_speed_to_bacnet",
-    "r7_bacnet_to_can",
-]
-
-DEMO_ROUTE_NAMES = {
-    "r1_bacnet_temp_to_modbus": "R1",
-    "r6_modbus_to_bacnet": "R6",
-    "r2_modbus_pressure_to_can": "R2",
-    "r5_bidirectional_modbus_can": "R5",
-    "r3_can_speed_to_bacnet": "R3",
-    "r7_bacnet_to_can": "R7",
-}
-
-DEMO_ROUTE_PAIRINGS = {
-    "r1_bacnet_temp_to_modbus": "BACnet → Modbus",
-    "r6_modbus_to_bacnet": "Modbus → BACnet",
-    "r2_modbus_pressure_to_can": "Modbus → CAN",
-    "r5_bidirectional_modbus_can": "CAN ↔ Modbus",
-    "r3_can_speed_to_bacnet": "CAN → BACnet",
-    "r7_bacnet_to_can": "BACnet → CAN",
-}
 
 _MODBUS_RANGES = {
     "uint8": (0, 255),
@@ -83,9 +59,9 @@ def _conversion_expression(datatype, scale, offset):
     return expression
 
 
-def _control_range(datatype, scale, offset):
-    if datatype in _MODBUS_RANGES:
-        raw_min, raw_max = _MODBUS_RANGES[datatype]
+def _control_range(datatype, scale, offset, ranges):
+    if datatype in ranges:
+        raw_min, raw_max = ranges[datatype]
     else:
         raw_min, raw_max = 0, 65535
 
@@ -103,8 +79,8 @@ def _control_range(datatype, scale, offset):
     return {"min": low, "max": high, "step": step}
 
 
-def _control_for(side, route_id, endpoint, protocol, demo):
-    """Build source-injection metadata for a writable endpoint."""
+def _control_for(side, route_id, endpoint, protocol):
+    """Build write-control metadata for a writable configured endpoint."""
 
     if protocol == "modbus_rtu":
         if endpoint.get("register_type") != "holding_register":
@@ -113,7 +89,7 @@ def _control_for(side, route_id, endpoint, protocol, demo):
         datatype = endpoint.get("datatype", "uint16")
         scale = endpoint.get("scale", 1)
         offset = endpoint.get("offset", 0)
-        limits = _control_range(datatype, scale, offset)
+        limits = _control_range(datatype, scale, offset, _MODBUS_RANGES)
 
         return {
             "side": side,
@@ -144,21 +120,6 @@ def _control_for(side, route_id, endpoint, protocol, demo):
                 "step": 0.25,
             }
 
-        if demo and object_type == "analog-input":
-            # A real BACnet analog-input is read-only.  In the demo the
-            # controlled simulator exposes a sensor setter; label it truthfully.
-            return {
-                "side": side,
-                "label": f"Simulated BACnet AI{instance}",
-                "kind": "simulator_analog_input",
-                "route_id": route_id,
-                "object_type": object_type,
-                "instance": instance,
-                "min": -1000,
-                "max": 10000,
-                "step": 0.25,
-            }
-
         return None
 
     if protocol == "can":
@@ -166,7 +127,7 @@ def _control_for(side, route_id, endpoint, protocol, demo):
         datatype = signal.get("datatype", "uint16")
         scale = signal.get("scale", 1)
         offset = signal.get("offset", 0)
-        limits = _control_range(datatype, scale, offset)
+        limits = _control_range(datatype, scale, offset, _CAN_RANGES)
 
         return {
             "side": side,
@@ -224,7 +185,7 @@ def _writable(protocol, endpoint):
     return False
 
 
-def build_endpoint_definition(config, endpoint, side, route_id, demo=False):
+def build_endpoint_definition(config, endpoint, side, route_id):
     """Describe one configured endpoint without interpreting its value."""
 
     device_name = endpoint.get("device")
@@ -249,15 +210,19 @@ def build_endpoint_definition(config, endpoint, side, route_id, demo=False):
         "endpoint": deepcopy(endpoint),
     }
 
-    control = _control_for(side, route_id, endpoint, protocol, demo)
+    control = _control_for(side, route_id, endpoint, protocol)
     if control is not None:
         definition["control"] = control
 
     return definition
 
 
-def build_route_definitions(config, route_order=None, demo=False):
-    """Build ordered route definitions from a validated gateway config."""
+def build_route_definitions(config, route_order=None):
+    """Build ordered route definitions from a validated gateway config.
+
+    If ``route_order`` is omitted, the configuration's own route order is
+    used.  No route is ever invented.
+    """
 
     if route_order is None:
         route_order = list(config.get("routes", {}).keys())
@@ -275,14 +240,12 @@ def build_route_definitions(config, route_order=None, demo=False):
             route["source"],
             "source",
             route_id,
-            demo=demo,
         )
         destination = build_endpoint_definition(
             config,
             route["destination"],
             "destination",
             route_id,
-            demo=demo,
         )
 
         direction = route.get("direction", "one_way")
@@ -295,9 +258,8 @@ def build_route_definitions(config, route_order=None, demo=False):
             route["destination"]
         )
 
-        # Only a real source may be driven by the demo.  A one-way route has
-        # exactly one source, so offering its destination as a "source"
-        # control would be misleading.
+        # Only a bidirectional route can be driven from both configured
+        # sides.  A one-way route offers exactly its source side.
         if direction != "bidirectional":
             destination.pop("control", None)
 
@@ -307,17 +269,14 @@ def build_route_definitions(config, route_order=None, demo=False):
         if "control" in destination:
             controls.append(destination.pop("control"))
 
-        pairing = DEMO_ROUTE_PAIRINGS.get(
-            route_id,
-            f"{source['protocol_label']} {separator} "
-            f"{destination['protocol_label']}",
-        )
-
         definitions.append(
             {
                 "id": route_id,
-                "name": DEMO_ROUTE_NAMES.get(route_id, route_id),
-                "pairing": pairing,
+                "name": route_id,
+                "pairing": (
+                    f"{source['protocol_label']} {separator} "
+                    f"{destination['protocol_label']}"
+                ),
                 "direction": direction,
                 "source": source,
                 "destination": destination,

@@ -5,7 +5,8 @@ snapshots produced from the real Gateway runtime plus three commands:
 
 * start the Gateway runtime,
 * stop the Gateway runtime,
-* change a demo source value through a real protocol transport.
+* write a value to a configured writable endpoint through its real protocol
+  transport.
 """
 
 from __future__ import annotations
@@ -145,6 +146,7 @@ class HmiRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/health":
+                config_meta = self.runtime.store.config_meta
                 self._send_json(
                     200,
                     {
@@ -152,6 +154,10 @@ class HmiRequestHandler(BaseHTTPRequestHandler):
                         "service": "gateway-hmi",
                         "api_version": API_VERSION,
                         "mode": self.runtime.mode,
+                        "config": {
+                            "name": config_meta.get("name"),
+                            "path": config_meta.get("path"),
+                        },
                     },
                 )
                 return
@@ -214,6 +220,8 @@ class HmiRequestHandler(BaseHTTPRequestHandler):
             self._error(409, str(exc), snapshot=self.runtime.snapshot())
         except RuntimeNotRunning as exc:
             self._error(503, str(exc))
+        except RuntimeError as exc:
+            self._error(500, str(exc))
         except KeyError as exc:
             self._error(404, f"Unknown route: {exc.args[0]}")
         except ValueError as exc:

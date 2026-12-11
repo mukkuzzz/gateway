@@ -69,7 +69,7 @@ void MainWindow::buildInterface()
     m_linkBadge->setAlignment(Qt::AlignCenter);
     m_linkBadge->setProperty("state", QStringLiteral("offline"));
 
-    m_startButton = new QPushButton(QStringLiteral("Start Demo"), topBar);
+    m_startButton = new QPushButton(QStringLiteral("Start"), topBar);
     m_startButton->setObjectName(QStringLiteral("primaryButton"));
     m_startButton->setFixedHeight(28);
     m_startButton->setMinimumWidth(82);
@@ -156,9 +156,13 @@ void MainWindow::onSnapshot(const QJsonObject &snapshot)
         snapshot.value(QStringLiteral("gateway")).toObject();
     const QString state = gateway.value(QStringLiteral("state")).toString();
     const QString error = gateway.value(QStringLiteral("error")).toString();
+    const QString warning =
+        gateway.value(QStringLiteral("warning")).toString();
 
     if (state == QStringLiteral("error") && !error.isEmpty())
         m_overview->setAlert(QStringLiteral("Gateway error: %1").arg(error));
+    else if (state == QStringLiteral("running") && !warning.isEmpty())
+        m_overview->setAlert(QStringLiteral("Gateway warning: %1").arg(warning));
     else
         m_overview->setAlert(QString());
 }
@@ -190,11 +194,22 @@ void MainWindow::updateGatewayStatus(const QJsonObject &snapshot)
                         : QStringLiteral("Gateway state: %1\n%2").arg(state, error));
 
     const QString mode = service.value(QStringLiteral("mode")).toString();
-    m_modeBadge->setText(mode.toUpper());
+    const QJsonObject config =
+        snapshot.value(QStringLiteral("config")).toObject();
+    const QString configName =
+        config.value(QStringLiteral("name")).toString();
+    const QString configPath =
+        config.value(QStringLiteral("path")).toString();
 
-    m_startButton->setText(mode == QStringLiteral("demo")
-                               ? QStringLiteral("Start Demo")
-                               : QStringLiteral("Start"));
+    if (!configName.isEmpty()) {
+        m_modeBadge->setText(QStringLiteral("cfg: %1").arg(configName));
+        m_modeBadge->setToolTip(configPath);
+    } else {
+        m_modeBadge->setText(mode.toUpper());
+        m_modeBadge->setToolTip(QStringLiteral("Active configuration"));
+    }
+
+    m_startButton->setText(QStringLiteral("Start"));
     m_startButton->setEnabled(
         controls.value(QStringLiteral("start")).toBool());
     m_stopButton->setEnabled(

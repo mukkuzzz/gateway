@@ -372,25 +372,20 @@ void RoutePage::rebuildControls(const QJsonObject &route)
         if (kind == QStringLiteral("modbus_write"))
             tooltip = QStringLiteral(
                 "Writes the Modbus holding register through the production "
-                "ModbusAdapter, then waits for an independent readback.");
-        else if (kind == QStringLiteral("simulator_analog_input"))
-            tooltip = QStringLiteral(
-                "Sets the controlled BACnet simulator's analog-input sensor. "
-                "The gateway reads the new value over BACnet/IP.");
+                "ModbusAdapter.");
         else if (kind == QStringLiteral("bacnet_write"))
             tooltip = QStringLiteral(
-                "Writes a BACnet analog-value through an independent BACnet "
-                "client, then waits for independent readback.");
+                "Writes a BACnet analog-value through the production "
+                "BACnetAdapter.");
         else if (kind == QStringLiteral("can_frame"))
             tooltip = QStringLiteral(
-                "Transmits a CAN frame from an independent CAN peer; the "
-                "gateway receives it over the configured CAN transport.");
+                "Transmits a CAN frame through the production CANAdapter.");
         m_controlCombo->setItemData(
             m_controlCombo->count() - 1, tooltip, Qt::ToolTipRole);
     }
 
     if (m_controlCombo->count() == 0) {
-        m_controlCombo->addItem(QStringLiteral("No demo source control"));
+        m_controlCombo->addItem(QStringLiteral("No configured writable endpoint"));
         m_controlCombo->setEnabled(false);
         m_spin->setEnabled(false);
         m_apply->setEnabled(false);

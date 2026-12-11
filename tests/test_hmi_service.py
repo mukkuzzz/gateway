@@ -1,30 +1,32 @@
-"""Unit tests for the Gateway HMI service (standard-library unittest)."""
+"""Unit tests for the live-only Gateway HMI service (standard-library unittest).
+
+These tests exercise configuration loading, route metadata, truthful snapshot
+semantics, event parsing and the single-owner runtime lifecycle.  They do not
+touch physical devices; no test starts a real adapter or claims hardware
+verification.
+"""
 
 from __future__ import annotations
 
 import logging
 import threading
 import unittest
+from pathlib import Path
 
+from config_validator import load_and_validate_config
 from hmi.service.events import EventLog, parse_record
-from hmi.service.routes import (
-    DEMO_ROUTE_ORDER,
-    build_route_definitions,
-)
-from hmi.service.snapshot import SnapshotStore
-from hmi.service.transport import (
-    can_info,
-    can_label,
-    detect_can_transport,
-    bacnet_info,
-    modbus_info,
-)
+from hmi.service.routes import build_route_definitions
 from hmi.service.runtime import (
     GatewayRuntime,
     RuntimeConflict,
     RuntimeNotRunning,
+    reject_virtual_can,
 )
+from hmi.service.snapshot import SnapshotStore
+from hmi.service.transport import bacnet_info, can_info, modbus_info
 
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG_PATH = ROOT / "config" / "gateway.yaml"
 
 T0 = "2026-01-01T00:00:00.000Z"
 T1 = "2026-01-01T00:00:01.000Z"
@@ -32,32 +34,26 @@ T2 = "2026-01-01T00:00:02.000Z"
 T3 = "2026-01-01T00:00:03.000Z"
 
 
-def demo_config():
-    from hmi.service.demo import build_demo_config
-
-    return build_demo_config("vcan0")
+def live_config():
+    return load_and_validate_config(str(CONFIG_PATH))
 
 
-def demo_definitions(config=None):
-    config = config or demo_config()
-    return config, build_route_definitions(
-        config,
-        DEMO_ROUTE_ORDER,
-        demo=True,
-    )
+def make_definitions(config=None):
+    config = config or live_config()
+    return config, build_route_definitions(config)
 
 
 def make_store():
-    config, definitions = demo_definitions()
+    config, definitions = make_definitions()
     return SnapshotStore(
         config,
         definitions,
-        mode="demo",
         transport={
-            "modbus": modbus_info(True, "/tmp/fake-sim"),
-            "bacnet": bacnet_info(True, "127.0.0.1/8:47808"),
-            "can": can_info("socketcan", "vcan0"),
+            "modbus": modbus_info("/dev/ttyUSB0"),
+            "bacnet": bacnet_info("192.168.1.100/24:47808"),
+            "can": can_info("can0"),
         },
+        config_meta={"name": "gateway.yaml", "path": str(CONFIG_PATH)},
     )
 
 
@@ -71,14 +67,9 @@ def route_in(snapshot, route_id):
 class SnapshotVerificationTests(unittest.TestCase):
     def test_source_change_alone_is_never_a_pass(self):
         store = make_store()
-        store.note_source(
-            "r1_bacnet_temp_to_modbus",
-            "source",
-            25.5,
-            timestamp=T0,
-        )
+        store.note_source("motor_speed", "source", 25, timestamp=T0)
 
-        route = route_in(store.snapshot(), "r1_bacnet_temp_to_modbus")
+        route = route_in(store.snapshot(), "motor_speed")
 
         self.assertEqual(route["status"], "observed")
         self.assertEqual(route["verification"], "none")
@@ -87,13 +78,10 @@ class SnapshotVerificationTests(unittest.TestCase):
     def test_forward_without_readback_is_unavailable_not_pass(self):
         store = make_store()
         store.note_forwarded(
-            "r1_bacnet_temp_to_modbus",
-            "source->destination",
-            25.5,
-            timestamp=T1,
+            "motor_speed", "source->destination", 25, timestamp=T1
         )
 
-        route = route_in(store.snapshot(), "r1_bacnet_temp_to_modbus")
+        route = route_in(store.snapshot(), "motor_speed")
 
         self.assertEqual(route["status"], "forwarded")
         self.assertEqual(route["verification"], "unavailable")
@@ -102,21 +90,18 @@ class SnapshotVerificationTests(unittest.TestCase):
     def test_stale_readback_is_pending_not_pass(self):
         store = make_store()
         store.note_forwarded(
-            "r1_bacnet_temp_to_modbus",
-            "source->destination",
-            25.5,
-            timestamp=T1,
+            "motor_speed", "source->destination", 25, timestamp=T1
         )
         store.note_readback(
-            "r1_bacnet_temp_to_modbus",
+            "motor_speed",
             "destination",
-            value=25.5,
+            value=25,
             timestamp=T0,
             source="independent test readback",
             independent=True,
         )
 
-        route = route_in(store.snapshot(), "r1_bacnet_temp_to_modbus")
+        route = route_in(store.snapshot(), "motor_speed")
 
         self.assertEqual(route["verification"], "pending")
         self.assertEqual(route["status"], "forwarded")
@@ -125,21 +110,18 @@ class SnapshotVerificationTests(unittest.TestCase):
     def test_non_independent_readback_never_verifies(self):
         store = make_store()
         store.note_forwarded(
-            "r1_bacnet_temp_to_modbus",
-            "source->destination",
-            25.5,
-            timestamp=T1,
+            "motor_speed", "source->destination", 25, timestamp=T1
         )
         store.note_readback(
-            "r1_bacnet_temp_to_modbus",
+            "motor_speed",
             "destination",
-            value=25.5,
+            value=25,
             timestamp=T2,
             source="production read",
             independent=False,
         )
 
-        route = route_in(store.snapshot(), "r1_bacnet_temp_to_modbus")
+        route = route_in(store.snapshot(), "motor_speed")
 
         self.assertEqual(route["verification"], "unavailable")
         self.assertFalse(route["pass"])
@@ -147,21 +129,18 @@ class SnapshotVerificationTests(unittest.TestCase):
     def test_matching_newer_independent_readback_verifies(self):
         store = make_store()
         store.note_forwarded(
-            "r1_bacnet_temp_to_modbus",
-            "source->destination",
-            25.5,
-            timestamp=T1,
+            "motor_speed", "source->destination", 25, timestamp=T1
         )
         store.note_readback(
-            "r1_bacnet_temp_to_modbus",
+            "motor_speed",
             "destination",
-            value=25.5,
+            value=25,
             timestamp=T2,
             source="independent test readback",
             independent=True,
         )
 
-        route = route_in(store.snapshot(), "r1_bacnet_temp_to_modbus")
+        route = route_in(store.snapshot(), "motor_speed")
 
         self.assertEqual(route["verification"], "verified")
         self.assertEqual(route["status"], "verified")
@@ -171,21 +150,18 @@ class SnapshotVerificationTests(unittest.TestCase):
     def test_mismatched_readback_is_not_a_pass(self):
         store = make_store()
         store.note_forwarded(
-            "r1_bacnet_temp_to_modbus",
-            "source->destination",
-            25.5,
-            timestamp=T1,
+            "motor_speed", "source->destination", 25, timestamp=T1
         )
         store.note_readback(
-            "r1_bacnet_temp_to_modbus",
+            "motor_speed",
             "destination",
-            value=99.0,
+            value=99,
             timestamp=T2,
             source="independent test readback",
             independent=True,
         )
 
-        route = route_in(store.snapshot(), "r1_bacnet_temp_to_modbus")
+        route = route_in(store.snapshot(), "motor_speed")
 
         self.assertEqual(route["verification"], "mismatch")
         self.assertEqual(route["status"], "mismatch")
@@ -194,13 +170,10 @@ class SnapshotVerificationTests(unittest.TestCase):
     def test_latest_write_failure_is_reported_as_failed(self):
         store = make_store()
         store.note_forwarded(
-            "r1_bacnet_temp_to_modbus",
-            "source->destination",
-            25.5,
-            timestamp=T1,
+            "room_temperature", "source->destination", 25.5, timestamp=T1
         )
         store.note_readback(
-            "r1_bacnet_temp_to_modbus",
+            "room_temperature",
             "destination",
             value=25.5,
             timestamp=T2,
@@ -208,29 +181,26 @@ class SnapshotVerificationTests(unittest.TestCase):
             independent=True,
         )
         store.note_failure(
-            "r1_bacnet_temp_to_modbus",
+            "room_temperature",
             "source->destination",
-            "simulated write error",
+            "write error",
             timestamp=T3,
         )
 
-        route = route_in(store.snapshot(), "r1_bacnet_temp_to_modbus")
+        route = route_in(store.snapshot(), "room_temperature")
 
         self.assertEqual(route["status"], "failed")
         self.assertEqual(route["verification"], "failed")
         self.assertFalse(route["pass"])
-        self.assertIn("simulated write error", route["last_error"])
+        self.assertIn("write error", route["last_error"])
 
-    def test_reverse_r5_verifies_source_side(self):
+    def test_reverse_direction_verifies_source_side(self):
         store = make_store()
         store.note_forwarded(
-            "r5_bidirectional_modbus_can",
-            "destination->source",
-            505,
-            timestamp=T1,
+            "motor_speed", "destination->source", 505, timestamp=T1
         )
         store.note_readback(
-            "r5_bidirectional_modbus_can",
+            "motor_speed",
             "source",
             value=505,
             timestamp=T2,
@@ -238,7 +208,7 @@ class SnapshotVerificationTests(unittest.TestCase):
             independent=True,
         )
 
-        route = route_in(store.snapshot(), "r5_bidirectional_modbus_can")
+        route = route_in(store.snapshot(), "motor_speed")
 
         self.assertEqual(route["active_direction"], "destination->source")
         self.assertTrue(route["active_pairing"].startswith("CAN"))
@@ -247,26 +217,13 @@ class SnapshotVerificationTests(unittest.TestCase):
 
     def test_active_destination_prefers_independent_readback(self):
         store = make_store()
-        store.note_source(
-            "r5_bidirectional_modbus_can",
-            "source",
-            505,
-            timestamp=T0,
-        )
-        store.note_source(
-            "r5_bidirectional_modbus_can",
-            "destination",
-            500,
-            timestamp=T0,
-        )
+        store.note_source("motor_speed", "source", 505, timestamp=T0)
+        store.note_source("motor_speed", "destination", 500, timestamp=T0)
         store.note_forwarded(
-            "r5_bidirectional_modbus_can",
-            "source->destination",
-            505,
-            timestamp=T1,
+            "motor_speed", "source->destination", 505, timestamp=T1
         )
         store.note_readback(
-            "r5_bidirectional_modbus_can",
+            "motor_speed",
             "destination",
             value=505,
             timestamp=T2,
@@ -274,7 +231,7 @@ class SnapshotVerificationTests(unittest.TestCase):
             independent=True,
         )
 
-        route = route_in(store.snapshot(), "r5_bidirectional_modbus_can")
+        route = route_in(store.snapshot(), "motor_speed")
 
         self.assertEqual(route["verification"], "verified")
         self.assertEqual(route["destination_value"], 505)
@@ -284,20 +241,12 @@ class SnapshotVerificationTests(unittest.TestCase):
 
     def test_destination_value_falls_back_to_readback_with_origin(self):
         store = make_store()
-        store.note_source(
-            "r1_bacnet_temp_to_modbus",
-            "source",
-            25.5,
-            timestamp=T0,
-        )
+        store.note_source("room_temperature", "source", 25.5, timestamp=T0)
         store.note_forwarded(
-            "r1_bacnet_temp_to_modbus",
-            "source->destination",
-            25.5,
-            timestamp=T1,
+            "room_temperature", "source->destination", 25.5, timestamp=T1
         )
         store.note_readback(
-            "r1_bacnet_temp_to_modbus",
+            "room_temperature",
             "destination",
             value=25.5,
             timestamp=T2,
@@ -305,12 +254,18 @@ class SnapshotVerificationTests(unittest.TestCase):
             independent=True,
         )
 
-        route = route_in(store.snapshot(), "r1_bacnet_temp_to_modbus")
+        route = route_in(store.snapshot(), "room_temperature")
 
         self.assertEqual(route["source_value_source"], "engine")
         self.assertEqual(route["destination_value"], 25.5)
         self.assertEqual(route["destination_value_source"], "readback")
         self.assertEqual(route["destination_timestamp"], T2)
+
+    def test_snapshot_exposes_the_active_config_filename(self):
+        snapshot = make_store().snapshot()
+
+        self.assertEqual(snapshot["config"]["name"], "gateway.yaml")
+        self.assertEqual(snapshot["service"]["mode"], "live")
 
 
 class EventParsingTests(unittest.TestCase):
@@ -329,7 +284,7 @@ class EventParsingTests(unittest.TestCase):
     def test_forwarded_record_requires_the_exact_production_message(self):
         parsed = parse_record(
             self.record(
-                "Forwarded route=r1_bacnet_temp_to_modbus "
+                "Forwarded route=motor_speed "
                 "source->destination value=25.5"
             )
         )
@@ -342,7 +297,7 @@ class EventParsingTests(unittest.TestCase):
     def test_write_failed_record(self):
         parsed = parse_record(
             self.record(
-                "Write failed: route=r2_modbus_pressure_to_can "
+                "Write failed: route=room_temperature "
                 "destination=destination",
                 level=logging.ERROR,
             )
@@ -356,7 +311,7 @@ class EventParsingTests(unittest.TestCase):
     def test_read_and_connection_records(self):
         read = parse_record(
             self.record(
-                "Read failed: route=r3_can_speed_to_bacnet side=source",
+                "Read failed: route=motor_speed side=source",
                 level=logging.WARNING,
             )
         )
@@ -398,121 +353,97 @@ class EventParsingTests(unittest.TestCase):
         events = log.recent(10)
 
         self.assertEqual(len(log), 3)
-        self.assertEqual([event["message"] for event in events],
-                         ["event 4", "event 3", "event 2"])
+        self.assertEqual(
+            [event["message"] for event in events],
+            ["event 4", "event 3", "event 2"],
+        )
         self.assertGreater(events[0]["seq"], events[1]["seq"])
 
 
-class TransportLabelTests(unittest.TestCase):
-    def test_socketcan_vcan_label_is_explicit(self):
-        label = can_label("socketcan", "vcan0")
-        info = can_info("socketcan", "vcan0")
+class TransportDescriptionTests(unittest.TestCase):
+    def test_can_is_described_as_socketcan_without_overclaiming(self):
+        info = can_info("can0")
 
-        self.assertIn("SocketCAN/vcan0", label)
-        self.assertIn("real vcan integration", label)
-        self.assertTrue(info["socketcan_tested"])
-        self.assertTrue(info["verified"])
-        self.assertFalse(info["physical"])
+        self.assertEqual(info["mode"], "socketcan")
+        self.assertEqual(info["channel"], "can0")
+        self.assertFalse(info["simulated"])
+        self.assertFalse(info["end_to_end_verified"])
+        self.assertIn("SocketCAN/can0", info["label"])
 
-    def test_virtual_can_is_labelled_as_fallback(self):
-        label = can_label("virtual", "gateway-hmi-virtual")
-        info = can_info("virtual", "gateway-hmi-virtual")
+    def test_modbus_and_bacnet_are_never_marked_simulated(self):
+        modbus = modbus_info("/dev/ttyUSB0")
+        bacnet = bacnet_info("192.168.1.100/24:47808")
 
-        self.assertIn("python-can virtual", label)
-        self.assertIn("fallback", label)
-        self.assertIn("SocketCAN/vcan NOT tested", label)
-        self.assertFalse(info["socketcan_tested"])
-        self.assertFalse(info["physical"])
+        self.assertEqual(modbus["mode"], "serial")
+        self.assertFalse(modbus["simulated"])
+        self.assertEqual(bacnet["mode"], "network")
+        self.assertFalse(bacnet["simulated"])
 
-    def test_physical_can_is_not_claimed_as_validated(self):
-        label = can_label("socketcan", "can0")
-        info = can_info("socketcan", "can0")
+    def test_virtual_can_configuration_is_rejected(self):
+        config = {
+            "connections": {
+                "can_bus": {
+                    "protocol": "can",
+                    "interface": "vcan0",
+                }
+            }
+        }
 
-        self.assertIn("physical CAN", label)
-        self.assertIn("not independently verified", label)
-        self.assertTrue(info["physical"])
-        self.assertFalse(info["verified"])
-
-    def test_modbus_and_bacnet_simulated_labels(self):
-        self.assertIn(
-            "Simulated Modbus RTU",
-            modbus_info(True, "/tmp/pty")["label"],
-        )
-        self.assertIn(
-            "Simulated BACnet/IP",
-            bacnet_info(True, "127.0.0.1/8:47808")["label"],
-        )
-        self.assertFalse(modbus_info(True, "/tmp/pty")["physical"])
-        self.assertFalse(bacnet_info(True, "127.0.0.1/8:47808")["physical"])
-
-    def test_invalid_can_transport_is_rejected(self):
         with self.assertRaises(ValueError):
-            detect_can_transport("definitely-not-a-transport")
+            reject_virtual_can(config)
 
 
 class RouteMetadataTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        config, definitions = demo_definitions()
-        cls.config = config
+        cls.config, definitions = make_definitions()
         cls.definitions = {item["id"]: item for item in definitions}
 
-    def test_six_directed_routes_and_pairings(self):
-        self.assertEqual(len(self.definitions), 6)
+    def test_routes_come_from_the_authoritative_config(self):
+        self.assertEqual(set(self.definitions), set(self.config["routes"]))
         self.assertEqual(
-            self.definitions["r1_bacnet_temp_to_modbus"]["pairing"],
-            "BACnet → Modbus",
+            set(self.definitions),
+            {"motor_speed", "room_temperature"},
+        )
+
+    def test_pairings_and_directions(self):
+        self.assertEqual(
+            self.definitions["motor_speed"]["pairing"],
+            "Modbus RTU ↔ CAN",
         )
         self.assertEqual(
-            self.definitions["r5_bidirectional_modbus_can"]["pairing"],
-            "CAN ↔ Modbus",
+            self.definitions["room_temperature"]["pairing"],
+            "BACnet/IP ↔ Modbus RTU",
         )
         self.assertEqual(
-            self.definitions["r7_bacnet_to_can"]["pairing"],
-            "BACnet → CAN",
-        )
-        self.assertEqual(
-            self.definitions["r5_bidirectional_modbus_can"]["direction"],
+            self.definitions["motor_speed"]["direction"],
             "bidirectional",
         )
 
-    def test_one_way_routes_expose_only_the_source_control(self):
-        for route_id, definition in self.definitions.items():
-            if definition["direction"] == "bidirectional":
-                continue
+    def test_controls_use_real_writable_endpoints(self):
+        motor = {
+            control["side"]: control
+            for control in self.definitions["motor_speed"]["controls"]
+        }
+        room = {
+            control["side"]: control
+            for control in self.definitions["room_temperature"]["controls"]
+        }
 
-            controls = definition["controls"]
-            self.assertEqual(len(controls), 1, route_id)
-            self.assertEqual(controls[0]["side"], "source", route_id)
+        self.assertEqual(motor["source"]["kind"], "modbus_write")
+        self.assertEqual(motor["source"]["label"], "Modbus HR100")
+        self.assertEqual(motor["destination"]["kind"], "can_frame")
+        self.assertEqual(motor["destination"]["label"], "CAN 0x200")
+        self.assertEqual(room["source"]["kind"], "bacnet_write")
+        self.assertEqual(room["source"]["label"], "BACnet AV1")
+        self.assertEqual(room["destination"]["kind"], "modbus_write")
+        self.assertEqual(room["destination"]["label"], "Modbus HR101")
 
-    def test_r5_exposes_both_sides(self):
-        controls = self.definitions["r5_bidirectional_modbus_can"]["controls"]
-        by_side = {control["side"]: control for control in controls}
+    def test_conversion_metadata_matches_the_config(self):
+        room = self.definitions["room_temperature"]
 
-        self.assertEqual(set(by_side), {"source", "destination"})
-        self.assertEqual(by_side["source"]["kind"], "modbus_write")
-        self.assertEqual(by_side["destination"]["kind"], "can_frame")
-        self.assertEqual(by_side["destination"]["label"], "CAN 0x200")
-
-    def test_control_labels_are_truthful(self):
-        r1 = self.definitions["r1_bacnet_temp_to_modbus"]["controls"][0]
-        r6 = self.definitions["r6_modbus_to_bacnet"]["controls"][0]
-        r3 = self.definitions["r3_can_speed_to_bacnet"]["controls"][0]
-
-        self.assertEqual(r1["kind"], "simulator_analog_input")
-        self.assertIn("Simulated BACnet AI", r1["label"])
-        self.assertEqual(r6["kind"], "modbus_write")
-        self.assertEqual(r6["label"], "Modbus HR2")
-        self.assertEqual(r3["kind"], "can_frame")
-        self.assertEqual(r3["label"], "CAN 0x102")
-
-    def test_conversion_metadata_matches_the_demo_config(self):
-        r6 = self.definitions["r6_modbus_to_bacnet"]
-        r7 = self.definitions["r7_bacnet_to_can"]
-
-        self.assertIn("×100", r6["conversion"]["source"])
-        self.assertIn("×100", r7["conversion"]["destination"])
-        self.assertIn("→", r6["conversion"]["summary"])
+        self.assertIn("×100", room["conversion"]["destination"])
+        self.assertIn("→", room["conversion"]["summary"])
 
 
 class _FakeEngine:
@@ -528,79 +459,45 @@ class _FakeEngine:
 
 
 class _FakeAdapter:
+    def __init__(self, protocol):
+        self.protocol = protocol
+        self.writes = []
+
     def is_connected(self, name):
         return True
+
+    def read(self, endpoint):
+        return 1.0
+
+    def write(self, endpoint, value):
+        self.writes.append(value)
 
 
 class _FakeGateway:
     def __init__(self):
         self.engine = _FakeEngine()
         self.adapters = {
-            "modbus_rtu": _FakeAdapter(),
-            "bacnet_ip": _FakeAdapter(),
-            "can": _FakeAdapter(),
+            "modbus_rtu": _FakeAdapter("modbus_rtu"),
+            "bacnet_ip": _FakeAdapter("bacnet_ip"),
+            "can": _FakeAdapter("can"),
         }
         self.stopped = False
 
     def stop(self):
         self.stopped = True
-
-
-class _FakeDemo:
-    def __init__(self, config, can_transport):
-        self.config = config
-        self.can_transport = can_transport
-        self.gateway = None
-        self.injected = []
-        self.stopped = False
-        self.started = False
-
-    def start(self):
-        self.started = True
-        return "/tmp/gateway-hmi/fake-demo.yaml"
-
-    def configure_gateway(self, gateway):
-        self.gateway = gateway
-
-    def after_engine_start(self):
-        pass
-
-    def stop(self):
-        self.stopped = True
-
-    def inject(self, definition, side, value):
-        self.injected.append((definition["id"], side, value))
-
-    def readback(self, definition, side, gateway):
-        from hmi.service.events import utc_timestamp
-
-        return {
-            "value": 1.0,
-            "timestamp": utc_timestamp(),
-            "source": "fake independent readback",
-            "independent_raw": 1.0,
-            "independent": True,
-        }
 
 
 class RuntimeLifecycleTests(unittest.TestCase):
     def test_single_gateway_lifecycle_and_conflict(self):
-        created = {"gateways": [], "demos": []}
-
-        def demo_factory(config, can_transport):
-            demo = _FakeDemo(config, can_transport)
-            created["demos"].append(demo)
-            return demo
+        created = []
 
         def gateway_factory(config_path):
             gateway = _FakeGateway()
-            created["gateways"].append(gateway)
+            created.append(gateway)
             return gateway
 
         runtime = GatewayRuntime(
-            mode="demo",
-            can_transport="virtual",
-            demo_factory=demo_factory,
+            config_path=str(CONFIG_PATH),
             gateway_factory=gateway_factory,
         )
 
@@ -609,47 +506,28 @@ class RuntimeLifecycleTests(unittest.TestCase):
 
             self.assertEqual(snapshot["gateway"]["state"], "running")
             self.assertEqual(snapshot["gateway"]["workers"], 2)
-            self.assertEqual(len(created["gateways"]), 1)
-            self.assertEqual(len(created["demos"]), 1)
-            self.assertTrue(created["demos"][0].started)
-            self.assertTrue(created["gateways"][0].engine.started)
+            self.assertEqual(len(created), 1)
+            self.assertTrue(created[0].engine.started)
 
             with self.assertRaises(RuntimeConflict):
                 runtime.start()
 
-            self.assertEqual(len(created["gateways"]), 1)
+            self.assertEqual(len(created), 1)
 
-            result = runtime.source(
-                "r1_bacnet_temp_to_modbus",
-                "source",
-                30.0,
-            )
-            self.assertEqual(result["route"], "R1")
-            self.assertEqual(
-                created["demos"][0].injected,
-                [("r1_bacnet_temp_to_modbus", "source", 30.0)],
-            )
+            result = runtime.source("motor_speed", "destination", 30.0)
+            self.assertEqual(result["route"], "motor_speed")
+            self.assertEqual(created[0].adapters["can"].writes, [30.0])
 
             with self.assertRaises(ValueError):
-                runtime.source(
-                    "r6_modbus_to_bacnet",
-                    "source",
-                    70000.0,
-                )
+                runtime.source("motor_speed", "source", 70000.0)
 
             stopped = runtime.stop()
             self.assertEqual(stopped["gateway"]["state"], "stopped")
-            self.assertTrue(created["gateways"][0].stopped)
-            self.assertTrue(created["demos"][0].stopped)
+            self.assertTrue(created[0].stopped)
 
             with self.assertRaises(RuntimeNotRunning):
-                runtime.source(
-                    "r1_bacnet_temp_to_modbus",
-                    "source",
-                    31.0,
-                )
+                runtime.source("motor_speed", "destination", 31.0)
 
-            # Stopping an already stopped runtime is a no-op snapshot.
             self.assertEqual(
                 runtime.stop()["gateway"]["state"],
                 "stopped",
@@ -657,9 +535,13 @@ class RuntimeLifecycleTests(unittest.TestCase):
         finally:
             runtime.close()
 
-    def test_unknown_mode_is_rejected(self):
+    def test_config_path_is_required(self):
         with self.assertRaises(ValueError):
-            GatewayRuntime(mode="not-a-mode")
+            GatewayRuntime(config_path="")
+
+    def test_missing_config_is_rejected(self):
+        with self.assertRaises(FileNotFoundError):
+            GatewayRuntime(config_path="/nonexistent/gateway.yaml")
 
 
 if __name__ == "__main__":

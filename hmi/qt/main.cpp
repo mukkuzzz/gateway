@@ -64,7 +64,7 @@ int main(int argc, char *argv[])
     QCommandLineOption routeOption(
         QStringLiteral("route"),
         QStringLiteral("Route id for --page route "
-                       "(for example r1_bacnet_temp_to_modbus)."),
+                       "(for example motor_speed)."),
         QStringLiteral("id"));
     parser.addOption(routeOption);
 
@@ -83,10 +83,9 @@ int main(int argc, char *argv[])
     if (page == QStringLiteral("events"))
         window.showEvents();
     else if (page == QStringLiteral("route")) {
-        QString routeId = parser.value(routeOption);
-        if (routeId.isEmpty())
-            routeId = QStringLiteral("r1_bacnet_temp_to_modbus");
-        window.openRoute(routeId);
+        const QString routeId = parser.value(routeOption);
+        if (!routeId.isEmpty())
+            window.openRoute(routeId);
     }
 
     if (parser.isSet(fullScreenOption))

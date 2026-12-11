@@ -40,7 +40,7 @@ OverviewPage::OverviewPage(QWidget *parent)
     m_footer->setObjectName(QStringLiteral("hint"));
     m_footer->setFixedHeight(13);
     m_footer->setText(QStringLiteral(
-        "Tap a route to inspect values, verification and demo controls."));
+        "Tap a route to inspect values, verification and write results."));
 
     auto *chips = new QHBoxLayout;
     chips->setContentsMargins(0, 0, 0, 0);
@@ -175,7 +175,7 @@ void OverviewPage::setAlert(const QString &message)
 {
     if (message.isEmpty()) {
         m_footer->setText(QStringLiteral(
-            "Tap a route to inspect values, verification and demo controls."));
+            "Tap a route to inspect values, verification and write results."));
         m_footer->setStyleSheet(QString());
         return;
     }

@@ -77,7 +77,7 @@ void EventsPage::rebuild(const QJsonArray &events)
 
     if (events.isEmpty()) {
         auto *item = new QListWidgetItem(
-            QStringLiteral("No events yet. Start the demo to see real "
+            QStringLiteral("No events yet. Start the gateway to see real "
                            "forwarding and verification events."));
         item->setForeground(QColor(QStringLiteral("#8b98a7")));
         m_list->addItem(item);

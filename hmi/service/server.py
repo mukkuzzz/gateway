@@ -1,4 +1,9 @@
-"""Command-line entry point for the Gateway HMI service."""
+"""Command-line entry point for the Gateway HMI service.
+
+The service is live-only.  It requires an explicit, validated Gateway
+configuration path; it never falls back to another YAML file, never starts a
+simulator and never opens a virtual CAN transport.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,7 @@ import logging
 import signal
 import sys
 import threading
+from pathlib import Path
 
 from .api import HmiServer
 from .runtime import GatewayRuntime
@@ -20,7 +26,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=(
             "Serve Gateway snapshots over a local HTTP/JSON API and own one "
-            "real Gateway runtime."
+            "real Gateway runtime loaded from an explicit configuration."
         )
     )
     parser.add_argument(
@@ -35,26 +41,12 @@ def parse_args(argv=None):
         help="TCP port (default: 8765)",
     )
     parser.add_argument(
-        "--mode",
-        choices=("demo", "live"),
-        default="demo",
-        help="demo uses controlled simulators; live uses the real config",
-    )
-    parser.add_argument(
         "--config",
-        default=None,
-        help="gateway config path for live mode",
-    )
-    parser.add_argument(
-        "--can-transport",
-        choices=("auto", "socketcan", "virtual"),
-        default="auto",
-        help="demo CAN transport (default: auto)",
-    )
-    parser.add_argument(
-        "--can-interface",
-        default="vcan0",
-        help="SocketCAN interface for demo mode (default: vcan0)",
+        required=True,
+        help=(
+            "explicit Gateway configuration path (the HMI entry point passes "
+            "the project's config/gateway.yaml)"
+        ),
     )
     parser.add_argument(
         "--autostart",
@@ -81,8 +73,10 @@ def _install_signal_handlers(stop_event):
 def _print_capabilities(runtime, host, port):
     snapshot = runtime.snapshot(0)
     transport = snapshot.get("transport", {})
+    config = snapshot.get("config", {})
 
     print(f"Gateway HMI service listening on http://{host}:{port}")
+    print(f"Config: {config.get('path', 'unknown')}")
     print(f"Mode: {runtime.mode}")
 
     for key in ("modbus", "bacnet", "can"):
@@ -105,13 +99,14 @@ def main(argv=None):
         format=LOG_FORMAT,
     )
 
+    config_path = Path(args.config).expanduser().resolve()
+
+    if not config_path.is_file():
+        logger.error("Gateway configuration does not exist: %s", config_path)
+        return 2
+
     try:
-        runtime = GatewayRuntime(
-            mode=args.mode,
-            config_path=args.config,
-            can_transport=args.can_transport,
-            can_interface=args.can_interface,
-        )
+        runtime = GatewayRuntime(config_path=str(config_path))
     except Exception:
         logger.exception("Could not initialize the Gateway runtime")
         return 2
